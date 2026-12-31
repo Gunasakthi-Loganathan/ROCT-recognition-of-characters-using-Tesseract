@@ -18,6 +18,7 @@ export default function App() {
   const [imageDoc, setImageDoc] = useState({
     viewMode: "layout",
     blocks: [],
+    shapes: [],
     plainText: "",
     pageAspect: 0.78,
     fileName: "roct-document",
@@ -45,14 +46,16 @@ export default function App() {
   }, []);
 
   const canExportImage =
-    imageDoc.blocks.length > 0 || Boolean(imageDoc.plainText?.trim());
+    imageDoc.blocks.length > 0 ||
+    (imageDoc.shapes?.length || 0) > 0 ||
+    Boolean(imageDoc.plainText?.trim());
   const canExportText = Boolean(textDoc.plainText?.trim());
   const canExport =
     activeTab === "image-to-text" ? canExportImage : canExportText;
 
   const handleExportTxt = useCallback(() => {
     if (activeTab === "image-to-text") {
-      const text = resolveExportText(imageDoc);
+      const text = resolveExportText(imageDoc) || imageDoc.plainText || "";
       if (!text.trim()) return;
       const filename = formatExportFilename(imageDoc.fileName, "txt");
       exportTextFile(text, filename);
@@ -68,15 +71,17 @@ export default function App() {
 
   const handleExportPdf = useCallback(() => {
     if (activeTab === "image-to-text") {
-      const hasBlocks =
-        imageDoc.viewMode === "layout" && imageDoc.blocks.length > 0;
+      const hasLayoutContent =
+        imageDoc.viewMode === "layout" &&
+        (imageDoc.blocks.length > 0 || (imageDoc.shapes?.length || 0) > 0);
       const filename = formatExportFilename(imageDoc.fileName, "pdf");
       exportPdfFile(
         {
-          blocks: hasBlocks ? imageDoc.blocks : null,
-          plainText: resolveExportText(imageDoc),
+          blocks: hasLayoutContent ? imageDoc.blocks : null,
+          shapes: hasLayoutContent ? imageDoc.shapes : null,
+          plainText: resolveExportText(imageDoc) || imageDoc.plainText,
           pageAspect: imageDoc.pageAspect,
-          fontStyle: hasBlocks ? "sans" : "mono",
+          fontStyle: hasLayoutContent ? "sans" : "mono",
           title: imageDoc.fileName,
         },
         filename

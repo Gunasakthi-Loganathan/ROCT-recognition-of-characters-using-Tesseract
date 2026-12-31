@@ -5,6 +5,12 @@ import {
   mergeParagraphBlocks,
   tesseractResultToBlocks,
 } from "./layoutExtractor.js";
+import {
+  detectShapesFromImageElement,
+  formatShapesSummary,
+  getShapeBounds,
+  sanitizeDiagramShapes,
+} from "./shapeDetector.js";
 
 let workerPromise = null;
 let activeProgressCallback = null;
@@ -220,8 +226,25 @@ async function runBrowserOcrPass(processed, writingStyle, psm = PSM.AUTO) {
     }))
     .slice(0, 14);
 
+  const wordBoxes = words
+    .filter((w) => {
+      const txt = String(w?.text || "").trim();
+      return (
+        w?.bbox &&
+        /[a-zA-Z0-9]/.test(txt) &&
+        (Number(w.confidence || 0) >= 45 || txt.length >= 2)
+      );
+    })
+    .map((w) => ({
+      x: Math.max(0, w.bbox.x0 / Math.max(1, processed.width)),
+      y: Math.max(0, w.bbox.y0 / Math.max(1, processed.height)),
+      w: Math.max(0.005, (w.bbox.x1 - w.bbox.x0) / Math.max(1, processed.width)),
+      h: Math.max(0.005, (w.bbox.y1 - w.bbox.y0) / Math.max(1, processed.height)),
+    }));
+
   return {
     blocks,
+    wordBoxes,
     avgConfidence,
     lowConfidenceWords,
     rawText: String(data.text || "").trim(),
@@ -230,7 +253,7 @@ async function runBrowserOcrPass(processed, writingStyle, psm = PSM.AUTO) {
 
 export async function extractDocumentFromImage(
   file,
-  { writingStyle = "auto", onProgress, onStatus } = {}
+  { writingStyle = "auto", detectShapes = true, onProgress, onStatus } = {}
 ) {
   if (!file) throw new Error("Please select an image first.");
 
@@ -246,21 +269,29 @@ export async function extractDocumentFromImage(
 
   // Call Vision backend directly (avoid 1.8s health-check gate that prematurely skipped sleeping Render hosts).
   try {
-    onStatus?.("Recognizing handwritten & printed text…");
+    onStatus?.(detectShapes ? "Recognizing text & diagram shapes…" : "Recognizing handwritten & printed text…");
     onProgress?.(25);
     const { dataUrl, mimeType } = encodeVisionImagePayload(sourceImage);
     const visionResult = await extractImageLayoutViaBackend(dataUrl, mimeType, {
       writingStyle,
+      detectShapes,
     });
-    if (Array.isArray(visionResult?.blocks) && visionResult.blocks.length > 0) {
+    const visionBlocks = Array.isArray(visionResult?.blocks) ? visionResult.blocks : [];
+    const visionShapes = detectShapes
+      ? sanitizeDiagramShapes(visionResult?.shapes, { pageAspect })
+      : [];
+
+    if (visionBlocks.length > 0 || visionShapes.length > 0) {
       onProgress?.(100);
-      const blocks = mergeParagraphBlocks(visionResult.blocks);
+      const blocks = mergeParagraphBlocks(visionBlocks);
       const alignedText = blocksToAlignedText(blocks);
       return {
         blocks,
+        shapes: visionShapes,
         alignedText,
-        plainText: blocks.map((b) => b.text).join("\n"),
-        averageConfidence: 97,
+        plainText:
+          blocks.map((b) => b.text).join("\n") || formatShapesSummary(visionShapes),
+        averageConfidence: blocks.length ? 97 : 92,
         lowConfidenceWords: [],
         pageAspect,
         imageWidth,
@@ -294,7 +325,7 @@ export async function extractDocumentFromImage(
 
   onStatus?.("Reading text positions and alignment…");
   activeProgressCallback = (pct) => {
-    onProgress?.(40 + Math.round(pct * 0.55));
+    onProgress?.(40 + Math.round(pct * 0.5));
   };
 
   let bestPass;
@@ -332,15 +363,43 @@ export async function extractDocumentFromImage(
     activeProgressCallback = null;
   }
 
+  const shapes = detectShapes
+    ? detectShapesFromImageElement(sourceImage, {
+        excludeBoxes:
+          bestPass.wordBoxes && bestPass.wordBoxes.length
+            ? bestPass.wordBoxes
+            : bestPass.blocks.filter((b) => /[a-zA-Z0-9]/.test(String(b?.text || ""))),
+      })
+    : [];
+
+  const cleanedRawBlocks = bestPass.blocks.filter((b) => {
+    const txt = String(b?.text || "").trim();
+    if (!txt) return false;
+    if (/[a-zA-Z0-9]/.test(txt)) return true;
+    // Drop non-alphanumeric OCR artifacts (like "—_—") sitting directly on detected shapes.
+    return !shapes.some((shape) => {
+      const sb = getShapeBounds(shape, pageAspect);
+      const pad = 0.02;
+      return (
+        b.x < sb.x + sb.w + pad &&
+        b.x + b.w > sb.x - pad &&
+        b.y < sb.y + sb.h + pad &&
+        b.y + b.h > sb.y - pad
+      );
+    });
+  });
+
   onProgress?.(100);
-  const blocks = mergeParagraphBlocks(bestPass.blocks);
+  const blocks = mergeParagraphBlocks(cleanedRawBlocks);
   const alignedText = blocksToAlignedText(blocks);
 
   return {
     blocks,
+    shapes,
     alignedText,
-    plainText: bestPass.rawText || alignedText,
-    averageConfidence: bestPass.avgConfidence,
+    plainText: bestPass.rawText || alignedText || formatShapesSummary(shapes),
+    averageConfidence:
+      blocks.length > 0 ? bestPass.avgConfidence : shapes.length > 0 ? 90 : bestPass.avgConfidence,
     lowConfidenceWords: bestPass.lowConfidenceWords,
     pageAspect,
     imageWidth,

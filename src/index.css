@@ -581,8 +581,77 @@ button {
   color: var(--ink-muted);
 }
 
+.diagram-svg-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.diagram-shape-group {
+  pointer-events: all;
+  cursor: move;
+}
+
+.shape-highlight {
+  position: absolute;
+  border: 1.5px dashed rgba(13, 148, 136, 0.72);
+  background: rgba(20, 184, 166, 0.08);
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+.shape-highlight.is-selected {
+  border-color: var(--accent-primary);
+  background: rgba(37, 99, 235, 0.14);
+}
+
+.shape-menu-anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.shape-menu-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 30;
+  min-width: 148px;
+  padding: 0.3rem;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-modal);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.shape-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.42rem 0.55rem;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 0.8rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.shape-menu-item:hover {
+  background: var(--bg-muted);
+}
+
 .layout-block {
   position: absolute;
+  z-index: 4;
   border: 1px dashed transparent;
   border-radius: 4px;
   transition: border-color 0.12s ease, background 0.12s ease;

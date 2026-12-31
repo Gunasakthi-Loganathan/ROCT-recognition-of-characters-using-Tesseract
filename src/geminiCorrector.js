@@ -97,7 +97,7 @@ export async function geminiAutoCorrectText(
 export async function extractImageLayoutViaBackend(
   imageBase64,
   mimeType,
-  { writingStyle = "auto", timeoutMs = DEFAULT_TIMEOUT_MS } = {}
+  { writingStyle = "auto", detectShapes = true, timeoutMs = DEFAULT_TIMEOUT_MS } = {}
 ) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -112,6 +112,7 @@ export async function extractImageLayoutViaBackend(
         imageBase64,
         mimeType,
         writingStyle,
+        detectShapes,
       }),
       signal: controller.signal,
     });

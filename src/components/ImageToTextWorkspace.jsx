@@ -4,6 +4,8 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  ArrowRight,
+  Circle,
   Copy,
   Crop,
   Download,
@@ -11,10 +13,14 @@ import {
   FileText,
   Grid,
   Loader2,
+  Minus,
   Move,
   Plus,
+  Shapes,
   Sparkles,
+  Square,
   Trash2,
+  Triangle,
   Upload,
 } from "lucide-react";
 import CropOverlay from "./CropOverlay.jsx";
@@ -28,6 +34,13 @@ import {
 } from "../utils/layoutExtractor.js";
 import { extractDocumentFromImage } from "../utils/ocrService.js";
 import { createSampleDocumentFile } from "../utils/sampleDocuments.js";
+import {
+  createDefaultShape,
+  formatShapesSummary,
+  getShapeBounds,
+  scaleShape,
+  translateShape,
+} from "../utils/shapeDetector.js";
 
 const WRITING_STYLES = [
   { id: "auto", label: "Auto" },
@@ -102,13 +115,17 @@ export default function ImageToTextWorkspace({
   const [showEnhanced, setShowEnhanced] = useState(false);
 
   const [writingStyle, setWritingStyle] = useState("auto");
+  const [detectShapes, setDetectShapes] = useState(true);
   const [viewMode, setViewMode] = useState("layout");
   const [showGuides, setShowGuides] = useState(false);
 
   const [blocks, setBlocks] = useState([]);
+  const [shapes, setShapes] = useState([]);
   const [plainText, setPlainText] = useState("");
   const [pageAspect, setPageAspect] = useState(1000 / 1280);
   const [selectedBlockId, setSelectedBlockId] = useState(null);
+  const [selectedShapeId, setSelectedShapeId] = useState(null);
+  const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
   const [averageConfidence, setAverageConfidence] = useState(null);
 
   const [isProcessing, setIsProcessing] = useState(false);
@@ -122,6 +139,7 @@ export default function ImageToTextWorkspace({
   const fileInputRef = useRef(null);
   const paperRef = useRef(null);
   const dragStateRef = useRef(null);
+  const shapeDragRef = useRef(null);
   const previewUrlRef = useRef(null);
   const enhancedUrlRef = useRef(null);
 
@@ -147,11 +165,12 @@ export default function ImageToTextWorkspace({
     onDocumentChange?.({
       viewMode,
       blocks,
+      shapes,
       plainText,
       pageAspect,
       fileName: file?.name || "roct-document",
     });
-  }, [viewMode, blocks, plainText, pageAspect, file, onDocumentChange]);
+  }, [viewMode, blocks, shapes, plainText, pageAspect, file, onDocumentChange]);
 
   const loadSelectedFile = (selected) => {
     setError("");
@@ -174,8 +193,11 @@ export default function ImageToTextWorkspace({
     setEnhancedPreviewUrl(null);
     setShowEnhanced(false);
     setBlocks([]);
+    setShapes([]);
     setPlainText("");
     setSelectedBlockId(null);
+    setSelectedShapeId(null);
+    setShapeMenuOpen(false);
     setAverageConfidence(null);
   };
 
@@ -206,6 +228,8 @@ export default function ImageToTextWorkspace({
       onNotify?.(
         kind === "handwritten"
           ? "Loaded handwritten sample note"
+          : kind === "diagram"
+          ? "Loaded geometry & flow diagram sample"
           : "Loaded printed invoice sample"
       );
     } catch (err) {
@@ -227,6 +251,7 @@ export default function ImageToTextWorkspace({
     try {
       const result = await extractDocumentFromImage(targetFile, {
         writingStyle,
+        detectShapes,
         onProgress: setProgress,
         onStatus: setStatusMessage,
       });
@@ -235,19 +260,31 @@ export default function ImageToTextWorkspace({
       setEnhancedPreviewUrl(result.enhancedPreviewUrl || null);
       setPageAspect(result.pageAspect || 0.78);
       setBlocks(result.blocks || []);
+      setShapes(result.shapes || []);
       setPlainText(result.alignedText || result.plainText || "");
       setSelectedBlockId(result.blocks?.[0]?.id || null);
+      setSelectedShapeId(
+        !result.blocks?.length && result.shapes?.length ? result.shapes[0].id : null
+      );
       setAverageConfidence(result.averageConfidence ?? null);
       if (result.visionNotice) {
         setCleanupNotice(result.visionNotice);
       }
 
-      if (!result.blocks?.length) {
+      const blockCount = result.blocks?.length || 0;
+      const shapeCount = result.shapes?.length || 0;
+      if (!blockCount && !shapeCount) {
         setError(
-          "No clear text was detected. Try cropping closer around the text or switching Handwritten / Digital Fonts."
+          "No clear text or shapes detected. Try cropping closer or toggling Handwritten / Digital Fonts."
         );
+      } else if (blockCount && shapeCount) {
+        onNotify?.(
+          `Extracted ${blockCount} text block${blockCount > 1 ? "s" : ""} and ${shapeCount} diagram shape${shapeCount > 1 ? "s" : ""}`
+        );
+      } else if (shapeCount) {
+        onNotify?.(`Recreated ${shapeCount} diagram shape${shapeCount > 1 ? "s" : ""}`);
       } else {
-        onNotify?.(`Extracted ${result.blocks.length} aligned text blocks`);
+        onNotify?.(`Extracted ${blockCount} aligned text block${blockCount > 1 ? "s" : ""}`);
       }
     } catch (err) {
       setError(err.message || "Failed to read text from image.");
@@ -356,6 +393,8 @@ export default function ImageToTextWorkspace({
       return next;
     });
     setSelectedBlockId(newId);
+    setSelectedShapeId(null);
+    setShapeMenuOpen(false);
     setViewMode("layout");
   };
 
@@ -369,6 +408,32 @@ export default function ImageToTextWorkspace({
     setSelectedBlockId(null);
   };
 
+  const addShape = (shapeType) => {
+    const nextShape = createDefaultShape(shapeType, shapes.length + 1);
+    setShapes((prev) => [...prev, nextShape]);
+    setSelectedShapeId(nextShape.id);
+    setSelectedBlockId(null);
+    setShapeMenuOpen(false);
+    setViewMode("layout");
+  };
+
+  const updateShape = (id, patchOrUpdater) => {
+    setShapes((prev) =>
+      prev.map((shape) => {
+        if (shape.id !== id) return shape;
+        return typeof patchOrUpdater === "function"
+          ? patchOrUpdater(shape)
+          : { ...shape, ...patchOrUpdater };
+      })
+    );
+  };
+
+  const deleteSelectedShape = () => {
+    if (!selectedShapeId) return;
+    setShapes((prev) => prev.filter((s) => s.id !== selectedShapeId));
+    setSelectedShapeId(null);
+  };
+
   const handleCombineIntoSingleBox = () => {
     if (blocks.length <= 1) return;
     const combined = combineBlocksIntoSingleBox(blocks);
@@ -376,6 +441,7 @@ export default function ImageToTextWorkspace({
     setBlocks(combined);
     setPlainText(blocksToAlignedText(combined));
     setSelectedBlockId(combined[0].id);
+    setSelectedShapeId(null);
     onNotify?.("Combined all lines into a single aligned text box");
   };
 
@@ -396,6 +462,8 @@ export default function ImageToTextWorkspace({
       paperH: Math.max(1, rect.height),
     };
     setSelectedBlockId(block.id);
+    setSelectedShapeId(null);
+    setShapeMenuOpen(false);
 
     const onMove = (moveEvent) => {
       const d = dragStateRef.current;
@@ -425,13 +493,51 @@ export default function ImageToTextWorkspace({
     window.addEventListener("mouseup", onUp);
   };
 
+  const handleStartDragShape = (event, shape) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!paperRef.current) return;
+    const rect = paperRef.current.getBoundingClientRect();
+    shapeDragRef.current = {
+      id: shape.id,
+      startX: event.clientX,
+      startY: event.clientY,
+      origShape: shape,
+      paperW: Math.max(1, rect.width),
+      paperH: Math.max(1, rect.height),
+    };
+    setSelectedShapeId(shape.id);
+    setSelectedBlockId(null);
+    setShapeMenuOpen(false);
+
+    const onMove = (moveEvent) => {
+      const d = shapeDragRef.current;
+      if (!d) return;
+      const dx = (moveEvent.clientX - d.startX) / d.paperW;
+      const dy = (moveEvent.clientY - d.startY) / d.paperH;
+      const moved = translateShape(d.origShape, dx, dy, pageAspect);
+      setShapes((prev) => prev.map((item) => (item.id === d.id ? moved : item)));
+    };
+
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      shapeDragRef.current = null;
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
   const handleSwitchView = (nextView) => {
     if (nextView === viewMode) return;
     if (nextView === "plain") {
       if (blocks.length) {
         setPlainText(blocksToAlignedText(blocks));
+      } else if (shapes.length) {
+        setPlainText((prev) => prev || formatShapesSummary(shapes));
       }
-    } else if (nextView === "layout" && plainText.trim() && !blocks.length) {
+    } else if (nextView === "layout" && plainText.trim() && !blocks.length && !shapes.length) {
       setBlocks(
         blocksFromPlainText(plainText, {
           fontStyle: writingStyle === "handwritten" ? "handwritten" : "sans",
@@ -459,7 +565,9 @@ export default function ImageToTextWorkspace({
 
   const handleCopy = async () => {
     const textToCopy =
-      viewMode === "plain" ? plainText : blocksToAlignedText(blocks) || plainText;
+      viewMode === "plain"
+        ? plainText
+        : blocksToAlignedText(blocks) || plainText || formatShapesSummary(shapes);
     if (!textToCopy.trim()) return;
     try {
       await navigator.clipboard.writeText(textToCopy);
@@ -475,8 +583,11 @@ export default function ImageToTextWorkspace({
     setPreviewUrl(null);
     setEnhancedPreviewUrl(null);
     setBlocks([]);
+    setShapes([]);
     setPlainText("");
     setSelectedBlockId(null);
+    setSelectedShapeId(null);
+    setShapeMenuOpen(false);
     setAverageConfidence(null);
     setError("");
     setCleanupNotice("");
@@ -484,7 +595,8 @@ export default function ImageToTextWorkspace({
   };
 
   const selectedBlock = blocks.find((b) => b.id === selectedBlockId) || null;
-  const hasOutput = blocks.length > 0 || Boolean(plainText.trim());
+  const selectedShape = shapes.find((s) => s.id === selectedShapeId) || null;
+  const hasOutput = blocks.length > 0 || shapes.length > 0 || Boolean(plainText.trim());
   const activePreview =
     showEnhanced && enhancedPreviewUrl ? enhancedPreviewUrl : previewUrl;
 
@@ -576,6 +688,14 @@ export default function ImageToTextWorkspace({
                   >
                     Handwritten Note
                   </button>
+                  <button
+                    id="sample-diagram-btn"
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => handleLoadSample("diagram")}
+                  >
+                    Diagram Sketch
+                  </button>
                 </div>
               </div>
             </>
@@ -588,6 +708,24 @@ export default function ImageToTextWorkspace({
                     alt="Uploaded document"
                     className="source-image"
                   />
+                  {!showEnhanced &&
+                    shapes.map((shape) => {
+                      const sb = getShapeBounds(shape, pageAspect);
+                      return (
+                        <div
+                          key={shape.id}
+                          className={`shape-highlight ${
+                            shape.id === selectedShapeId ? "is-selected" : ""
+                          }`}
+                          style={{
+                            left: `${sb.x * 100}%`,
+                            top: `${sb.y * 100}%`,
+                            width: `${sb.w * 100}%`,
+                            height: `${sb.h * 100}%`,
+                          }}
+                        />
+                      );
+                    })}
                   {!showEnhanced &&
                     blocks.map((block) => (
                       <div
@@ -640,16 +778,29 @@ export default function ImageToTextWorkspace({
                   </div>
                 </div>
 
-                {enhancedPreviewUrl && (
+                <div className="toolbar-group">
                   <button
+                    id="toggle-detect-shapes-btn"
                     type="button"
-                    className={`btn btn-sm ${showEnhanced ? "is-selected" : ""}`}
-                    onClick={() => setShowEnhanced((prev) => !prev)}
+                    disabled={isProcessing}
+                    className={`btn btn-sm ${detectShapes ? "is-selected" : ""}`}
+                    onClick={() => setDetectShapes((prev) => !prev)}
+                    title="Recognize simple geometric shapes and diagrams alongside text"
                   >
-                    <Eye size={14} />
-                    {showEnhanced ? "Original Image" : "Enhanced Contrast"}
+                    <Shapes size={14} />
+                    {detectShapes ? "Shapes On" : "Shapes Off"}
                   </button>
-                )}
+                  {enhancedPreviewUrl && (
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${showEnhanced ? "is-selected" : ""}`}
+                      onClick={() => setShowEnhanced((prev) => !prev)}
+                    >
+                      <Eye size={14} />
+                      {showEnhanced ? "Original Image" : "Enhanced Contrast"}
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="action-row">
@@ -748,6 +899,40 @@ export default function ImageToTextWorkspace({
                   <Plus size={14} />
                   Add Block
                 </button>
+                <div className="shape-menu-anchor">
+                  <button
+                    id="add-shape-btn"
+                    type="button"
+                    className={`btn btn-sm ${shapeMenuOpen ? "is-selected" : ""}`}
+                    onClick={() => setShapeMenuOpen((open) => !open)}
+                    title="Add simple geometric shape to canvas"
+                  >
+                    <Shapes size={14} />
+                    Add Shape
+                  </button>
+                  {shapeMenuOpen && (
+                    <div className="shape-menu-popover" role="menu" aria-label="Choose shape to add">
+                      {[
+                        { id: "rect", label: "Rectangle", Icon: Square },
+                        { id: "circle", label: "Circle", Icon: Circle },
+                        { id: "triangle", label: "Triangle", Icon: Triangle },
+                        { id: "line", label: "Line", Icon: Minus },
+                        { id: "arrow", label: "Arrow", Icon: ArrowRight },
+                      ].map(({ id, label, Icon }) => (
+                        <button
+                          key={id}
+                          type="button"
+                          role="menuitem"
+                          className="shape-menu-item"
+                          onClick={() => addShape(id)}
+                        >
+                          <Icon size={14} />
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 {blocks.length > 1 && (
                   <button
                     type="button"
@@ -842,6 +1027,81 @@ export default function ImageToTextWorkspace({
                 </button>
               </>
             )}
+
+            {viewMode === "layout" && selectedShape && (
+              <>
+                <span className="status-pill is-info" style={{ textTransform: "capitalize" }}>
+                  {selectedShape.type}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => updateShape(selectedShape.id, (s) => scaleShape(s, 0.88))}
+                  aria-label="Shrink selected shape"
+                  title="Decrease shape size"
+                >
+                  Size -
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => updateShape(selectedShape.id, (s) => scaleShape(s, 1.14))}
+                  aria-label="Grow selected shape"
+                  title="Increase shape size"
+                >
+                  Size +
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() =>
+                    updateShape(selectedShape.id, {
+                      strokeWidth: ((selectedShape.strokeWidth || 2) % 4) + 1,
+                    })
+                  }
+                  title="Cycle stroke thickness"
+                >
+                  {selectedShape.strokeWidth || 2}px
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${selectedShape.dashed ? "is-selected" : ""}`}
+                  onClick={() =>
+                    updateShape(selectedShape.id, { dashed: !selectedShape.dashed })
+                  }
+                  title="Toggle dashed outline"
+                >
+                  Dashed
+                </button>
+                {["rect", "circle", "ellipse", "triangle", "polygon"].includes(selectedShape.type) && (
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${
+                      selectedShape.fill && selectedShape.fill !== "none" ? "is-selected" : ""
+                    }`}
+                    onClick={() =>
+                      updateShape(selectedShape.id, {
+                        fill:
+                          selectedShape.fill && selectedShape.fill !== "none"
+                            ? "none"
+                            : "#eff6ff",
+                      })
+                    }
+                    title="Toggle soft fill tint"
+                  >
+                    Fill
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={deleteSelectedShape}
+                  aria-label="Remove selected shape"
+                >
+                  <Trash2 size={13} />
+                </button>
+              </>
+            )}
           </div>
 
           <div className="toolbar-group">
@@ -897,17 +1157,267 @@ export default function ImageToTextWorkspace({
                 aspectRatio: String(pageAspect || 0.78),
               }}
               onClick={(e) => {
-                if (e.target === paperRef.current) setSelectedBlockId(null);
+                if (e.target === paperRef.current) {
+                  setSelectedBlockId(null);
+                  setSelectedShapeId(null);
+                  setShapeMenuOpen(false);
+                }
               }}
             >
-              {blocks.length === 0 ? (
+              {shapes.length > 0 &&
+                (() => {
+                  const safeAspect = Math.max(0.35, Math.min(2.2, Number(pageAspect) || 0.78));
+                  const svgW = 1000;
+                  const svgH = Math.max(100, Math.round(svgW / safeAspect));
+
+                  return (
+                    <svg
+                      className="diagram-svg-layer"
+                      viewBox={`0 0 ${svgW} ${svgH}`}
+                      preserveAspectRatio="none"
+                      aria-label="Recreated vector diagram shapes"
+                    >
+                      <defs>
+                        <marker
+                          id="roct-arrow-default"
+                          viewBox="0 0 10 10"
+                          refX="8.5"
+                          refY="5"
+                          markerWidth="6.5"
+                          markerHeight="6.5"
+                          orient="auto-start-reverse"
+                        >
+                          <path d="M 0 1.2 L 10 5 L 0 8.8 z" fill="#0f172a" />
+                        </marker>
+                        <marker
+                          id="roct-arrow-selected"
+                          viewBox="0 0 10 10"
+                          refX="8.5"
+                          refY="5"
+                          markerWidth="6.5"
+                          markerHeight="6.5"
+                          orient="auto-start-reverse"
+                        >
+                          <path d="M 0 1.2 L 10 5 L 0 8.8 z" fill="#1d4ed8" />
+                        </marker>
+                      </defs>
+
+                      {shapes.map((shape) => {
+                        const isSelected = shape.id === selectedShapeId;
+                        const stroke = isSelected ? "#1d4ed8" : shape.color || "#0f172a";
+                        const strokeWidth = Math.max(1.5, Number(shape.strokeWidth) || 2) * 1.4;
+                        const dash = shape.dashed ? "8 5" : undefined;
+                        const fill =
+                          shape.fill && shape.fill !== "none" ? shape.fill : "transparent";
+                        const bounds = getShapeBounds(shape, safeAspect);
+                        const hitWidth = Math.max(18, strokeWidth * 6);
+
+                        let geometry = null;
+                        let hitTarget = null;
+
+                        if (shape.type === "line" || shape.type === "arrow") {
+                          const x1 = shape.x1 * svgW;
+                          const y1 = shape.y1 * svgH;
+                          const x2 = shape.x2 * svgW;
+                          const y2 = shape.y2 * svgH;
+                          hitTarget = (
+                            <line
+                              x1={x1}
+                              y1={y1}
+                              x2={x2}
+                              y2={y2}
+                              stroke="transparent"
+                              strokeWidth={hitWidth}
+                            />
+                          );
+                          geometry = (
+                            <line
+                              x1={x1}
+                              y1={y1}
+                              x2={x2}
+                              y2={y2}
+                              stroke={stroke}
+                              strokeWidth={strokeWidth}
+                              strokeLinecap="round"
+                              strokeDasharray={dash}
+                              markerEnd={
+                                shape.type === "arrow"
+                                  ? `url(#${isSelected ? "roct-arrow-selected" : "roct-arrow-default"})`
+                                  : undefined
+                              }
+                            />
+                          );
+                        } else if (shape.type === "rect") {
+                          const x = shape.x * svgW;
+                          const y = shape.y * svgH;
+                          const w = shape.w * svgW;
+                          const h = shape.h * svgH;
+                          hitTarget = (
+                            <rect
+                              x={x}
+                              y={y}
+                              width={w}
+                              height={h}
+                              fill="transparent"
+                              stroke="transparent"
+                              strokeWidth={hitWidth}
+                            />
+                          );
+                          geometry = (
+                            <rect
+                              x={x}
+                              y={y}
+                              width={w}
+                              height={h}
+                              rx={2}
+                              fill={fill}
+                              stroke={stroke}
+                              strokeWidth={strokeWidth}
+                              strokeDasharray={dash}
+                            />
+                          );
+                        } else if (shape.type === "circle") {
+                          const cx = shape.cx * svgW;
+                          const cy = shape.cy * svgH;
+                          const r = shape.r * svgW;
+                          hitTarget = (
+                            <circle
+                              cx={cx}
+                              cy={cy}
+                              r={r}
+                              fill="transparent"
+                              stroke="transparent"
+                              strokeWidth={hitWidth}
+                            />
+                          );
+                          geometry = (
+                            <circle
+                              cx={cx}
+                              cy={cy}
+                              r={r}
+                              fill={fill}
+                              stroke={stroke}
+                              strokeWidth={strokeWidth}
+                              strokeDasharray={dash}
+                            />
+                          );
+                        } else if (shape.type === "ellipse") {
+                          const cx = shape.cx * svgW;
+                          const cy = shape.cy * svgH;
+                          const rx = shape.rx * svgW;
+                          const ry = shape.ry * svgH;
+                          hitTarget = (
+                            <ellipse
+                              cx={cx}
+                              cy={cy}
+                              rx={rx}
+                              ry={ry}
+                              fill="transparent"
+                              stroke="transparent"
+                              strokeWidth={hitWidth}
+                            />
+                          );
+                          geometry = (
+                            <ellipse
+                              cx={cx}
+                              cy={cy}
+                              rx={rx}
+                              ry={ry}
+                              fill={fill}
+                              stroke={stroke}
+                              strokeWidth={strokeWidth}
+                              strokeDasharray={dash}
+                            />
+                          );
+                        } else {
+                          const ptsAttr = (shape.points || [])
+                            .map(([px, py]) => `${(px * svgW).toFixed(1)},${(py * svgH).toFixed(1)}`)
+                            .join(" ");
+                          if (shape.type === "polyline") {
+                            hitTarget = (
+                              <polyline
+                                points={ptsAttr}
+                                fill="none"
+                                stroke="transparent"
+                                strokeWidth={hitWidth}
+                              />
+                            );
+                            geometry = (
+                              <polyline
+                                points={ptsAttr}
+                                fill="none"
+                                stroke={stroke}
+                                strokeWidth={strokeWidth}
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                strokeDasharray={dash}
+                              />
+                            );
+                          } else {
+                            hitTarget = (
+                              <polygon
+                                points={ptsAttr}
+                                fill="transparent"
+                                stroke="transparent"
+                                strokeWidth={hitWidth}
+                              />
+                            );
+                            geometry = (
+                              <polygon
+                                points={ptsAttr}
+                                fill={fill}
+                                stroke={stroke}
+                                strokeWidth={strokeWidth}
+                                strokeLinejoin="round"
+                                strokeDasharray={dash}
+                              />
+                            );
+                          }
+                        }
+
+                        return (
+                          <g
+                            key={shape.id}
+                            data-shape-type={shape.type}
+                            className="diagram-shape-group"
+                            onMouseDown={(e) => handleStartDragShape(e, shape)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedShapeId(shape.id);
+                              setSelectedBlockId(null);
+                              setShapeMenuOpen(false);
+                            }}
+                          >
+                            {hitTarget}
+                            {geometry}
+                            {isSelected && (
+                              <rect
+                                x={Math.max(0, bounds.x * svgW - 6)}
+                                y={Math.max(0, bounds.y * svgH - 6)}
+                                width={Math.min(svgW, bounds.w * svgW + 12)}
+                                height={Math.min(svgH, bounds.h * svgH + 12)}
+                                fill="rgba(37, 99, 235, 0.05)"
+                                stroke="#2563eb"
+                                strokeWidth={1.5}
+                                strokeDasharray="5 4"
+                                pointerEvents="none"
+                              />
+                            )}
+                          </g>
+                        );
+                      })}
+                    </svg>
+                  );
+                })()}
+
+              {blocks.length === 0 && shapes.length === 0 ? (
                 <div className="paper-empty-state">
                   <FileText size={32} strokeWidth={1.6} />
                   <p style={{ marginTop: "0.75rem", fontWeight: 600, color: "var(--ink-secondary)" }}>
                     Your editable layout appears here
                   </p>
                   <p style={{ marginTop: "0.25rem", fontSize: "0.84rem", maxWidth: "42ch" }}>
-                    Upload a handwritten note or printed page and click Extract Aligned Text. Every block keeps its position and alignment for editing and PDF export.
+                    Upload a handwritten note, printed page, or diagram and click Extract Aligned Text. Every block and shape keeps its position for editing and PDF export.
                   </p>
                 </div>
               ) : (
@@ -953,6 +1463,8 @@ export default function ImageToTextWorkspace({
                       onClick={(e) => {
                         e.stopPropagation();
                         setSelectedBlockId(block.id);
+                        setSelectedShapeId(null);
+                        setShapeMenuOpen(false);
                       }}
                     >
                       <span
@@ -966,7 +1478,11 @@ export default function ImageToTextWorkspace({
                       <textarea
                         aria-label={`Editable text block ${block.id}`}
                         value={block.text}
-                        onFocus={() => setSelectedBlockId(block.id)}
+                        onFocus={() => {
+                          setSelectedBlockId(block.id);
+                          setSelectedShapeId(null);
+                          setShapeMenuOpen(false);
+                        }}
                         onChange={(e) => updateBlock(block.id, { text: e.target.value })}
                         className={`layout-block-input ${fontClass} ${isMultiLine ? "" : "is-single-line"}`}
                         style={{

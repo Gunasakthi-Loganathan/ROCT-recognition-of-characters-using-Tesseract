@@ -435,7 +435,12 @@ export function mergeParagraphBlocks(blocks) {
       const gap = curr.y - (prev.y + (prev.h || 0.03));
       const fontJump = Math.abs((curr.fontSizePt || 12) - (prev.fontSizePt || 12)) > 6;
       const hugeGap = gap > Math.max(0.12, (prev.h || 0.03) * 3.4);
-      if (fontJump || hugeGap) {
+      const shortDetachedLabels =
+        prev.text.trim().length <= 22 &&
+        curr.text.trim().length <= 22 &&
+        !isSentenceContinuation(prev.text, curr.text) &&
+        (Math.abs(curr.x - prev.x) > 0.055 || gap > Math.max(0.048, (prev.h || 0.03) * 1.8));
+      if (fontJump || hugeGap || shortDetachedLabels) {
         flushPending();
       }
     }

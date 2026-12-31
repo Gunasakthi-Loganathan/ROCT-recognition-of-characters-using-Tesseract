@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildVisionLayoutPrompt,
   createApp,
   generateWithRetry,
   isAllowedOrigin,
   parseVisionJsonResponse,
+  sanitizeDiagramShapes,
   sanitizeLayoutBlocks,
 } from "./server.js";
 
@@ -168,4 +170,39 @@ test("isAllowedOrigin permits project vercel domains and blocks arbitrary extern
   assert.equal(isAllowedOrigin("http://localhost:5173"), true);
   assert.equal(isAllowedOrigin("https://unrelated-site.example.com"), false);
 });
+
+test("parseVisionJsonResponse and sanitizeDiagramShapes handle text and simple shapes cleanly", () => {
+  const promptWithShapes = buildVisionLayoutPrompt("handwritten", { detectShapes: true });
+  assert.match(promptWithShapes, /"shapes"/);
+  assert.match(promptWithShapes, /circle/);
+
+  const parsed = parseVisionJsonResponse(
+    JSON.stringify({
+      writingStyleDetected: "handwritten",
+      blocks: [
+        { text: "    a little home study", x: 0.12, y: 0.32, w: 0.72, h: 0.45, align: "left", fontStyle: "handwritten" },
+        { text: "xy", x: 0.25, y: 0.10, w: 0.05, h: 0.03, align: "left", fontStyle: "handwritten" },
+      ],
+      shapes: [
+        { type: "triangle", points: [[150, 140], [220, 70], [280, 140]] },
+        { type: "circle", cx: 650, cy: 110, r: 75 },
+        { type: "arrow", x1: 0.3, y1: 0.2, x2: 0.45, y2: 0.203 },
+      ],
+    })
+  );
+
+  assert.equal(parsed.blocks[0].text, "xy");
+  assert.equal(parsed.blocks[1].text, "    a little home study");
+  assert.equal(parsed.shapes.length, 3);
+  assert.equal(parsed.shapes[0].type, "triangle");
+  assert.deepEqual(parsed.shapes[0].points[0], [0.15, 0.14]);
+  assert.equal(parsed.shapes[1].type, "circle");
+  assert.equal(parsed.shapes[1].cx, 0.65);
+  assert.equal(parsed.shapes[2].y1, parsed.shapes[2].y2);
+
+  const valid = sanitizeDiagramShapes([{ type: "rect", x: 0.1, y: 0.1, w: 0.2, h: 0.1 }, { type: "bad" }]);
+  assert.equal(valid.length, 1);
+  assert.equal(valid[0].type, "rect");
+});
+
 

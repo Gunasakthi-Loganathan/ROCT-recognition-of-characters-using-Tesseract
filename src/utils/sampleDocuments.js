@@ -157,6 +157,74 @@ export async function createSampleDocumentFile(kind = "digital") {
     ctx.fillText("Total Due: $1,050.00", width - 72, 700);
   }
 
+  if (kind === "diagram") {
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.fillStyle = "#0f172a";
+    ctx.textBaseline = "top";
+    ctx.textAlign = "center";
+    ctx.font = "700 34px 'Plus Jakarta Sans', Arial, sans-serif";
+    ctx.fillText("Geometry & Flow Sketch", width / 2, 64);
+
+    // Top-left triangle
+    ctx.strokeStyle = "#0f172a";
+    ctx.lineWidth = 5;
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(290, 210);
+    ctx.lineTo(135, 400);
+    ctx.lineTo(425, 400);
+    ctx.closePath();
+    ctx.stroke();
+
+    ctx.font = "600 24px 'Plus Jakarta Sans', Arial, sans-serif";
+    ctx.fillText("Side A", 142, 265);
+    ctx.fillText("Base c", 280, 420);
+
+    // Top-right circle
+    ctx.beginPath();
+    ctx.arc(730, 305, 102, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.font = "600 24px 'Plus Jakarta Sans', Arial, sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.fillText("r = 4", 730, 305);
+
+    // Flow rectangles & connecting arrow
+    ctx.strokeRect(130, 540, 230, 110);
+    ctx.fillText("Input Data", 245, 595);
+
+    ctx.beginPath();
+    ctx.moveTo(395, 595);
+    ctx.lineTo(598, 595);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(605, 595);
+    ctx.lineTo(576, 579);
+    ctx.lineTo(576, 611);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeRect(640, 540, 230, 110);
+    ctx.fillText("Diagram Out", 755, 595);
+
+    // Bottom horizontal divider line
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(120, 745);
+    ctx.lineTo(880, 745);
+    ctx.stroke();
+
+    // Summary note underneath
+    ctx.textBaseline = "top";
+    ctx.textAlign = "left";
+    ctx.font = "600 24px 'Plus Jakarta Sans', Arial, sans-serif";
+    ctx.fillText("Summary Notes:", 120, 800);
+    ctx.font = "400 22px 'Plus Jakarta Sans', Arial, sans-serif";
+    ctx.fillText("Triangle, circle, rectangle, arrow, and line shapes", 120, 845);
+    ctx.fillText("are recreated as editable vectors for PDF export.", 120, 885);
+  }
+
   const blob = await new Promise((resolve, reject) => {
     canvas.toBlob(
       (b) => (b ? resolve(b) : reject(new Error("Could not generate sample document"))),
@@ -165,6 +233,11 @@ export async function createSampleDocumentFile(kind = "digital") {
     );
   });
 
-  const filename = kind === "handwritten" ? "sample-handwritten-note.png" : "sample-printed-invoice.png";
+  const filename =
+    kind === "handwritten"
+      ? "sample-handwritten-note.png"
+      : kind === "diagram"
+      ? "sample-diagram-sketch.png"
+      : "sample-printed-invoice.png";
   return new File([blob], filename, { type: "image/png" });
 }

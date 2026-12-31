@@ -179,4 +179,19 @@ test("combineBlocksIntoSingleBox keeps all lines of a tall multi-line handwritte
   assert.ok(text.includes("- Alex Morgan"));
 });
 
+test("mergeParagraphBlocks keeps short detached diagram labels separate instead of merging across wide horizontal offsets", () => {
+  const labels = [
+    { id: "b1", text: "Side A", x: 0.10, y: 0.21, w: 0.08, h: 0.025, align: "left", fontStyle: "sans", fontSizePt: 12 },
+    { id: "b2", text: "Base c", x: 0.24, y: 0.33, w: 0.08, h: 0.025, align: "left", fontStyle: "sans", fontSizePt: 12 },
+  ];
+
+  const merged = mergeParagraphBlocks(labels);
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].text, "Side A");
+  assert.equal(merged[0].x, 0.10);
+  assert.equal(merged[1].text, "Base c");
+  assert.equal(merged[1].x, 0.24);
+});
+
+
 
