@@ -199,12 +199,12 @@ ${text}`;
 function buildVisionLayoutPrompt(writingStyle = "auto") {
   const hint =
     writingStyle === "handwritten"
-      ? "This image contains handwritten text (including possibly slanted, tilted, or cursive writing on lined/ruled paper). Carefully trace every handwritten word and letter, ignore background ruled lines, and read every full line accurately."
+      ? "This image contains handwritten text (including possibly slanted, tilted, or cursive writing on lined/ruled paper). Carefully trace every handwritten word and letter, ignore background ruled lines, and transcribe every word accurately."
       : writingStyle === "digital"
       ? "Focus on exact printed/digital text, columns, and table cell alignment."
       : "Accurately read both cursive/handwritten notes and digital/printed text across the full document, ignoring notebook grid or ruled lines.";
 
-  return `Extract every visible text line or column cell from this document image while preserving exact spatial position and alignment.
+  return `Extract all visible text from this document image into clean, editable layout blocks preserving visual alignment and reading order.
 ${hint}
 
 Return strict JSON matching this schema:
@@ -212,7 +212,7 @@ Return strict JSON matching this schema:
   "writingStyleDetected": "handwritten" | "digital" | "mixed",
   "blocks": [
     {
-      "text": "complete transcribed line or table cell text",
+      "text": "text content with newlines (\\n) for wrapped lines in a paragraph and leading spaces for indented lines",
       "x": 0.0,
       "y": 0.0,
       "w": 0.4,
@@ -225,8 +225,9 @@ Return strict JSON matching this schema:
 
 Rules:
 - Coordinates x, y, w, h MUST be normalized decimals between 0.0 and 1.0 relative to total image width and height.
-- Group all words belonging to the same visual line of a sentence into ONE block (do not split individual words unless separated by a wide column/table gap).
-- Even if the paper is photographed slightly angled/tilted, transcribe every line cleanly in top-to-bottom, left-to-right reading order with clean x, y, w, h positions.
+- Group lines belonging to the SAME paragraph, letter body, or list into a SINGLE block using '\\n' between lines (preserve paragraph line breaks and preserve genuine first-line or nested-bullet indentation using leading spaces like "    First line...").
+- ONLY emit separate blocks for distinct headings, right-aligned dates/signatures, separate paragraphs separated by large whitespace, or side-by-side columns/table cells.
+- If the paper is photographed at a tilt/angle, compensate for the camera skew so lines inside the same paragraph share a clean uniform left x margin rather than staggered x offsets.
 - Return ONLY valid JSON.`;
 }
 

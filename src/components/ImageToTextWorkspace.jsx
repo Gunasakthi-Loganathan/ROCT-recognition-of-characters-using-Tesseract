@@ -24,6 +24,7 @@ import {
   blocksFromPlainText,
   blocksToAlignedText,
   clamp01,
+  combineBlocksIntoSingleBox,
 } from "../utils/layoutExtractor.js";
 import { extractDocumentFromImage } from "../utils/ocrService.js";
 import { createSampleDocumentFile } from "../utils/sampleDocuments.js";
@@ -277,7 +278,7 @@ export default function ImageToTextWorkspace({
           });
           const parts = aiRes.correctedText.split(/\n?<<<BLOCK_SPLIT>>>\n?/);
           if (parts.length === blocks.length) {
-            updatedTexts = parts.map((p) => p.trim());
+            updatedTexts = parts.map((p) => p.replace(/^\n+|\s+$/g, ""));
             setCleanupNotice("Smart AI cleanup applied while preserving positions.");
           }
         } catch (aiErr) {
@@ -366,6 +367,16 @@ export default function ImageToTextWorkspace({
       return next;
     });
     setSelectedBlockId(null);
+  };
+
+  const handleCombineIntoSingleBox = () => {
+    if (blocks.length <= 1) return;
+    const combined = combineBlocksIntoSingleBox(blocks);
+    if (!combined.length) return;
+    setBlocks(combined);
+    setPlainText(blocksToAlignedText(combined));
+    setSelectedBlockId(combined[0].id);
+    onNotify?.("Combined all lines into a single aligned text box");
   };
 
   const handleStartDragBlock = (event, block) => {
@@ -737,6 +748,17 @@ export default function ImageToTextWorkspace({
                   <Plus size={14} />
                   Add Block
                 </button>
+                {blocks.length > 1 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={handleCombineIntoSingleBox}
+                    title="Combine all text boxes into one single aligned text box"
+                  >
+                    <FileText size={14} />
+                    Single Box
+                  </button>
+                )}
                 <button
                   type="button"
                   className={`btn btn-sm ${showGuides ? "is-selected" : ""}`}
@@ -892,19 +914,40 @@ export default function ImageToTextWorkspace({
                 blocks.map((block) => {
                   const isSelected = block.id === selectedBlockId;
                   const fontClass = `font-${block.fontStyle || "sans"}`;
+                  const isMultiLine = block.text.includes("\n");
+                  const sizeFactor = block.fontStyle === "handwritten" ? 1.04 : 0.94;
                   const scaledPx = Math.max(
-                    10,
-                    Math.min(30, Math.round((block.fontSizePt || 12) * 0.92))
+                    11,
+                    Math.min(30, Math.round((block.fontSizePt || 12) * sizeFactor))
                   );
+                  const rawLeft = clamp01(block.x) * 100;
+                  const rawW = Math.max(8, clamp01(block.w, 0.3) * 100);
+                  const slackPct = isMultiLine ? 0 : Math.max(2.5, 14 - rawW);
+                  let boxLeft = rawLeft;
+                  let boxW = rawW;
+                  if (!isMultiLine && slackPct > 0) {
+                    if (block.align === "right") {
+                      const rightEdge = Math.min(98, rawLeft + rawW);
+                      boxLeft = Math.max(1, rightEdge - (rawW + slackPct));
+                      boxW = Math.min(98 - boxLeft, rightEdge - boxLeft);
+                    } else if (block.align === "center") {
+                      const center = rawLeft + rawW / 2;
+                      const expandedW = Math.min(96, rawW + slackPct);
+                      boxLeft = Math.max(1, Math.min(98 - expandedW, center - expandedW / 2));
+                      boxW = expandedW;
+                    } else {
+                      boxW = Math.min(98 - rawLeft, rawW + slackPct);
+                    }
+                  }
 
                   return (
                     <div
                       key={block.id}
                       className={`layout-block ${isSelected ? "is-selected" : ""}`}
                       style={{
-                        left: `${clamp01(block.x) * 100}%`,
+                        left: `${boxLeft}%`,
                         top: `${clamp01(block.y) * 100}%`,
-                        width: `${Math.max(8, clamp01(block.w, 0.3) * 100)}%`,
+                        width: `${boxW}%`,
                         minHeight: `${Math.max(3.6, clamp01(block.h, 0.04) * 100)}%`,
                       }}
                       onClick={(e) => {
@@ -925,10 +968,11 @@ export default function ImageToTextWorkspace({
                         value={block.text}
                         onFocus={() => setSelectedBlockId(block.id)}
                         onChange={(e) => updateBlock(block.id, { text: e.target.value })}
-                        className={`layout-block-input ${fontClass}`}
+                        className={`layout-block-input ${fontClass} ${isMultiLine ? "" : "is-single-line"}`}
                         style={{
                           textAlign: block.align || "left",
                           fontSize: `${scaledPx}px`,
+                          lineHeight: 1.42,
                         }}
                         rows={Math.max(1, block.text.split("\n").length)}
                       />

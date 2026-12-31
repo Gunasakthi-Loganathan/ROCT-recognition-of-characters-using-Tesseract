@@ -166,13 +166,225 @@ export function tesseractResultToBlocks(
   return blocks.sort((a, b) => (Math.abs(a.y - b.y) > 0.012 ? a.y - b.y : a.x - b.x));
 }
 
+function getBlockLineHeight(block) {
+  const lineCount = Math.max(1, String(block?.text || "").split("\n").length);
+  const raw = (block?.h || 0.025) / lineCount;
+  return Math.max(0.014, Math.min(0.045, raw));
+}
+
 export function blocksToAlignedText(blocks, { gridColumns = 92 } = {}) {
   const valid = (blocks || []).filter((b) => String(b?.text || "").trim());
   if (!valid.length) return "";
 
   const sorted = [...valid].sort((a, b) => (Math.abs(a.y - b.y) > 0.014 ? a.y - b.y : a.x - b.x));
 
-  // Cluster blocks that sit on the same horizontal row.
+  const rows = [];
+  for (const block of sorted) {
+    const blockLineH = getBlockLineHeight(block);
+    const matchingRow = rows.find((row) => {
+      const rowTolerance = Math.max(0.014, Math.min(row.lineH, blockLineH) * 0.65);
+      return Math.abs(row.y - block.y) <= rowTolerance;
+    });
+    if (matchingRow) {
+      matchingRow.items.push(block);
+    } else {
+      rows.push({ y: block.y, h: block.h || 0.03, lineH: blockLineH, items: [block] });
+    }
+  }
+
+  const lines = [];
+  let prevBottom = rows[0].y;
+
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+    const row = rows[rowIndex];
+    if (rowIndex > 0) {
+      const gap = row.y - prevBottom;
+      const avgLineHeight = Math.max(0.018, row.lineH);
+      const blankLines = Math.min(4, Math.max(0, Math.floor(gap / (avgLineHeight * 1.15))));
+      for (let k = 0; k < blankLines; k++) {
+        lines.push("");
+      }
+    }
+
+    row.items.sort((a, b) => a.x - b.x);
+    const splitItems = row.items.map((block) => ({
+      block,
+      parts: String(block.text).replace(/\r\n?/g, "\n").split("\n"),
+    }));
+    const maxLinesInRow = Math.max(...splitItems.map((item) => item.parts.length));
+
+    for (let lineIdx = 0; lineIdx < maxLinesInRow; lineIdx++) {
+      let lineText = "";
+      for (const { block, parts } of splitItems) {
+        if (lineIdx >= parts.length) continue;
+        const part = parts[lineIdx] || "";
+        if (!part.trim() && splitItems.length === 1) {
+          continue;
+        }
+
+        const leftCol = Math.round(block.x * gridColumns);
+        let targetCol = leftCol;
+        if (block.align === "center") {
+          const boxCenterCol = Math.round((block.x + block.w / 2) * gridColumns);
+          targetCol = Math.max(0, boxCenterCol - Math.floor(part.trim().length / 2));
+        } else if (block.align === "right") {
+          const boxRightCol = Math.round((block.x + block.w) * gridColumns);
+          targetCol = Math.max(0, boxRightCol - part.trim().length);
+        }
+
+        const spacesNeeded =
+          lineText.length === 0 ? targetCol : Math.max(2, targetCol - lineText.length);
+        lineText += " ".repeat(Math.max(0, spacesNeeded)) + part;
+      }
+
+      lines.push(lineText.trimEnd());
+    }
+    prevBottom = Math.max(...row.items.map((item) => item.y + (item.h || 0.03)));
+  }
+
+  return lines.join("\n").replace(/\n+$/, "");
+}
+
+function isSentenceContinuation(prevText, currText) {
+  const prev = String(prevText || "").trim();
+  const curr = String(currText || "").trim();
+  if (!prev || !curr) return false;
+  if (/[a-z,;:-]$/.test(prev) && /^[a-z]/.test(curr)) return true;
+  if (!/[.!?]$/.test(prev) && /^[a-z]/.test(curr)) return true;
+  return false;
+}
+
+function isStandaloneCenterBlock(block, prevBlock, nextBlock) {
+  if (block.align !== "center") return false;
+  if (block.text.length > 48) return false;
+  if (prevBlock && isSentenceContinuation(prevBlock.text, block.text)) return false;
+  if (nextBlock && isSentenceContinuation(block.text, nextBlock.text)) return false;
+  const biggerThanNext = nextBlock && (block.fontSizePt || 12) >= (nextBlock.fontSizePt || 12) + 2;
+  const verticalGapNext = nextBlock ? nextBlock.y - (block.y + (block.h || 0.03)) : 0.1;
+  return biggerThanNext || verticalGapNext > Math.max(0.035, (block.h || 0.03) * 0.9);
+}
+
+function isStandaloneRightBlock(block, prevBlock, nextBlock) {
+  if (block.align !== "right") return false;
+  if (block.text.length > 34) return false;
+  if (block.x < 0.48) return false;
+  if (prevBlock && isSentenceContinuation(prevBlock.text, block.text)) return false;
+  if (nextBlock && isSentenceContinuation(block.text, nextBlock.text)) return false;
+  return true;
+}
+
+function fitSkewBaseline(points) {
+  if (points.length < 2) {
+    return () => (points[0] ? points[0].x : 0.08);
+  }
+  // Ignore high-x outliers when fitting the true left margin baseline.
+  const xs = points.map((p) => p.x);
+  const medX = median(xs);
+  const marginPoints = points.filter((p) => p.x <= medX + 0.06);
+  const sample = marginPoints.length >= 2 ? marginPoints : points;
+
+  const meanY = sample.reduce((s, p) => s + p.y, 0) / sample.length;
+  const meanX = sample.reduce((s, p) => s + p.x, 0) / sample.length;
+  let num = 0;
+  let den = 0;
+  for (const p of sample) {
+    num += (p.y - meanY) * (p.x - meanX);
+    den += (p.y - meanY) ** 2;
+  }
+  const rawSlope = den > 1e-6 ? num / den : 0;
+  const slope = Math.max(-0.28, Math.min(0.28, rawSlope));
+  return (y) => meanX + slope * (y - meanY);
+}
+
+function flushMergedParagraph(group, startIndex) {
+  if (group.length === 1) {
+    const single = group[0];
+    return {
+      ...single,
+      id: `block-${startIndex}`,
+    };
+  }
+
+  const heights = group.map((b) => b.h || 0.03);
+  const medH = Math.max(0.02, median(heights));
+  const medGlobalX = median(group.map((b) => b.x));
+  const baselinePoints = group
+    .filter((b) => b.x <= medGlobalX + 0.16)
+    .map((b) => ({ x: b.x, y: b.y }));
+  const baselineAtY = fitSkewBaseline(baselinePoints.length ? baselinePoints : group);
+
+  const outputLines = [];
+  for (let i = 0; i < group.length; i++) {
+    const item = group[i];
+    if (i > 0) {
+      const prev = group[i - 1];
+      const gap = item.y - (prev.y + (prev.h || medH));
+      if (gap > Math.max(0.032, medH * 1.15)) {
+        outputLines.push("");
+      }
+    }
+
+    const rawText = String(item.text).replace(/\r\n?/g, "\n");
+    const existingLeading = rawText.match(/^ +/)?.[0] || "";
+    const trimmedContent = rawText.trim();
+
+    let indentSpaces = existingLeading;
+    if (!indentSpaces) {
+      const refX = baselineAtY(item.y);
+      const offset = item.x - refX;
+      // Ignore small skew noise (< 0.042); convert genuine indentation into clean 2/4-space tabs.
+      if (offset >= 0.042 && offset <= 0.38) {
+        const count = Math.min(12, Math.max(2, Math.round(offset / 0.018 / 2) * 2));
+        indentSpaces = " ".repeat(count);
+      }
+    }
+
+    outputLines.push(`${indentSpaces}${trimmedContent}`);
+  }
+
+  const styleCounts = {};
+  for (const b of group) {
+    const st = b.fontStyle || "sans";
+    styleCounts[st] = (styleCounts[st] || 0) + 1;
+  }
+  const dominantStyle = Object.entries(styleCounts).sort((a, b) => b[1] - a[1])[0][0];
+
+  const candidateLeft = Math.max(
+    0.05,
+    Math.min(0.32, median(baselinePoints.map((p) => p.x)) || group[0].x)
+  );
+  const firstY = group[0].y;
+  const lastBlock = group[group.length - 1];
+  const bottom = Math.min(0.96, lastBlock.y + (lastBlock.h || medH) + 0.02);
+  const maxRight = Math.max(
+    candidateLeft + 0.52,
+    ...group.filter((b) => b.x <= medGlobalX + 0.25).map((b) => b.x + (b.w || 0.45))
+  );
+  const width = Math.max(0.55, Math.min(0.92 - candidateLeft, maxRight - candidateLeft));
+  const avgConfidence = Math.round(
+    group.reduce((s, b) => s + Number(b.confidence ?? 95), 0) / group.length
+  );
+
+  return {
+    id: `block-${startIndex}`,
+    text: outputLines.join("\n"),
+    x: clamp01(candidateLeft, 0.08),
+    y: clamp01(firstY, 0.08),
+    w: width,
+    h: Math.max(0.06, bottom - firstY),
+    align: "left",
+    fontStyle: dominantStyle,
+    fontSizePt: Math.max(10, Math.min(28, Math.round(median(group.map((b) => b.fontSizePt || 12))))),
+    confidence: avgConfidence,
+  };
+}
+
+export function mergeParagraphBlocks(blocks) {
+  const valid = (blocks || []).filter((b) => String(b?.text || "").trim());
+  if (valid.length <= 1) return valid;
+
+  const sorted = [...valid].sort((a, b) => (Math.abs(a.y - b.y) > 0.014 ? a.y - b.y : a.x - b.x));
+
   const rows = [];
   for (const block of sorted) {
     const rowTolerance = Math.max(0.014, (block.h || 0.025) * 0.55);
@@ -184,56 +396,105 @@ export function blocksToAlignedText(blocks, { gridColumns = 92 } = {}) {
     }
   }
 
-  const lines = [];
-  let prevBottom = rows[0].y;
+  const merged = [];
+  let pendingGroup = [];
 
-  for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
-    const row = rows[rowIndex];
-    if (rowIndex > 0) {
-      const gap = row.y - prevBottom;
-      const avgHeight = Math.max(0.018, row.h);
-      const blankLines = Math.min(4, Math.max(0, Math.floor(gap / (avgHeight * 1.15))));
-      for (let k = 0; k < blankLines; k++) {
-        lines.push("");
+  const flushPending = () => {
+    if (!pendingGroup.length) return;
+    merged.push(flushMergedParagraph(pendingGroup, merged.length + 1));
+    pendingGroup = [];
+  };
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (row.items.length >= 2) {
+      flushPending();
+      row.items
+        .sort((a, b) => a.x - b.x)
+        .forEach((colBlock) => {
+          merged.push({ ...colBlock, id: `block-${merged.length + 1}` });
+        });
+      continue;
+    }
+
+    const curr = row.items[0];
+    const prevRowBlock = i > 0 && rows[i - 1].items.length === 1 ? rows[i - 1].items[0] : null;
+    const nextRowBlock = i + 1 < rows.length && rows[i + 1].items.length === 1 ? rows[i + 1].items[0] : null;
+
+    if (
+      isStandaloneCenterBlock(curr, prevRowBlock, nextRowBlock) ||
+      isStandaloneRightBlock(curr, prevRowBlock, nextRowBlock)
+    ) {
+      flushPending();
+      merged.push({ ...curr, id: `block-${merged.length + 1}` });
+      continue;
+    }
+
+    if (pendingGroup.length > 0) {
+      const prev = pendingGroup[pendingGroup.length - 1];
+      const gap = curr.y - (prev.y + (prev.h || 0.03));
+      const fontJump = Math.abs((curr.fontSizePt || 12) - (prev.fontSizePt || 12)) > 6;
+      const hugeGap = gap > Math.max(0.12, (prev.h || 0.03) * 3.4);
+      if (fontJump || hugeGap) {
+        flushPending();
       }
     }
 
-    row.items.sort((a, b) => a.x - b.x);
-    let lineText = "";
-    for (const block of row.items) {
-      const blockLines = String(block.text).replace(/\r\n?/g, "\n").split("\n");
-      const firstPart = blockLines[0] || "";
-
-      let targetCol = Math.round(block.x * gridColumns);
-      if (block.align === "center") {
-        const boxCenterCol = Math.round((block.x + block.w / 2) * gridColumns);
-        targetCol = Math.max(0, boxCenterCol - Math.floor(firstPart.length / 2));
-      } else if (block.align === "right") {
-        const boxRightCol = Math.round((block.x + block.w) * gridColumns);
-        targetCol = Math.max(0, boxRightCol - firstPart.length);
-      }
-
-      const spacesNeeded = lineText.length === 0 ? targetCol : Math.max(2, targetCol - lineText.length);
-      lineText += " ".repeat(Math.max(0, spacesNeeded)) + firstPart;
-
-      // If a single block was edited to hold multiple wrapped lines, append following lines cleanly.
-      if (blockLines.length > 1 && row.items.length === 1) {
-        lines.push(lineText.trimEnd());
-        for (let m = 1; m < blockLines.length; m++) {
-          const extraPad = " ".repeat(Math.max(0, targetCol));
-          lines.push((extraPad + blockLines[m]).trimEnd());
-        }
-        lineText = "";
-      }
-    }
-
-    if (lineText) {
-      lines.push(lineText.trimEnd());
-    }
-    prevBottom = Math.max(...row.items.map((item) => item.y + (item.h || 0.03)));
+    pendingGroup.push(curr);
   }
 
-  return lines.join("\n").replace(/\n+$/, "");
+  flushPending();
+  return merged;
+}
+
+export function combineBlocksIntoSingleBox(blocks) {
+  const valid = (blocks || []).filter((b) => String(b?.text || "").trim());
+  if (!valid.length) return [];
+  const ordered = [...valid].sort((a, b) => (Math.abs(a.y - b.y) > 0.014 ? a.y - b.y : a.x - b.x));
+  const aligned = blocksToAlignedText(ordered, { gridColumns: 84 });
+  const lines = aligned.split("\n");
+  const nonEmptyIndents = lines
+    .filter((line) => line.trim())
+    .map((line) => line.match(/^ */)?.[0]?.length || 0);
+  const sharedMargin = nonEmptyIndents.length ? Math.min(...nonEmptyIndents) : 0;
+  const dedented = lines
+    .map((line) => (line.length >= sharedMargin ? line.slice(sharedMargin) : line).trimEnd())
+    .join("\n")
+    .trimEnd();
+
+  const styleCounts = {};
+  for (const b of ordered) {
+    const st = b.fontStyle || "sans";
+    styleCounts[st] = (styleCounts[st] || 0) + 1;
+  }
+  const dominantStyle = Object.entries(styleCounts).sort((a, b) => b[1] - a[1])[0][0];
+  const hasMultiColumnRow = ordered.some((a, idx) =>
+    ordered.some((b, j) => j !== idx && Math.abs(a.y - b.y) <= 0.022)
+  );
+  const combinedFontStyle =
+    dominantStyle === "handwritten" ? "handwritten" : hasMultiColumnRow ? "mono" : dominantStyle;
+
+  const first = ordered[0];
+  const last = ordered[ordered.length - 1];
+  const top = Math.max(0.05, Math.min(0.15, first.y));
+  const bottom = Math.min(0.95, Math.max(top + 0.35, last.y + (last.h || 0.04) + 0.04));
+
+  return [
+    {
+      id: "block-1",
+      text: dedented,
+      x: 0.06,
+      y: top,
+      w: 0.88,
+      h: Math.max(0.25, bottom - top),
+      align: "left",
+      fontStyle: combinedFontStyle,
+      fontSizePt: Math.max(10, Math.min(18, Math.round(median(ordered.map((b) => b.fontSizePt || 12))))),
+      confidence: Math.round(
+        ordered.reduce((s, b) => s + Number(b.confidence ?? 95), 0) / ordered.length
+      ),
+    },
+  ];
 }
 
 export function blocksFromPlainText(text, { fontStyle = "sans" } = {}) {

@@ -2,6 +2,7 @@ import { createWorker, PSM } from "tesseract.js";
 import { extractImageLayoutViaBackend } from "../geminiCorrector.js";
 import {
   blocksToAlignedText,
+  mergeParagraphBlocks,
   tesseractResultToBlocks,
 } from "./layoutExtractor.js";
 
@@ -253,7 +254,7 @@ export async function extractDocumentFromImage(
     });
     if (Array.isArray(visionResult?.blocks) && visionResult.blocks.length > 0) {
       onProgress?.(100);
-      const blocks = visionResult.blocks;
+      const blocks = mergeParagraphBlocks(visionResult.blocks);
       const alignedText = blocksToAlignedText(blocks);
       return {
         blocks,
@@ -332,7 +333,7 @@ export async function extractDocumentFromImage(
   }
 
   onProgress?.(100);
-  const blocks = bestPass.blocks;
+  const blocks = mergeParagraphBlocks(bestPass.blocks);
   const alignedText = blocksToAlignedText(blocks);
 
   return {
