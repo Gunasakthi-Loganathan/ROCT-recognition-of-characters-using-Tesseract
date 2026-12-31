@@ -1,16 +1,44 @@
 const API_BASE_URL =
-  import.meta.env?.VITE_API_BASE_URL || "http://localhost:8000";
+  import.meta.env?.VITE_API_BASE_URL ||
+  (typeof window !== "undefined" &&
+  window.location?.origin &&
+  (window.location.port === "5173" || window.location.port === "4173")
+    ? ""
+    : "http://localhost:8000");
 
 const GEMINI_CORRECT_ENDPOINT = `${API_BASE_URL}/api/correct`;
-const DEFAULT_TIMEOUT_MS = 15000;
+const GEMINI_VISION_ENDPOINT = `${API_BASE_URL}/api/image-to-text`;
+const HEALTH_ENDPOINT = `${API_BASE_URL}/api/health`;
+const DEFAULT_TIMEOUT_MS = 45000;
 
-export async function geminiAutoCorrectText(text, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+export async function checkBackendHealth({ timeoutMs = 1800 } = {}) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(HEALTH_ENDPOINT, { signal: controller.signal });
+    if (!response.ok) return { reachable: false, geminiConfigured: false };
+    const data = await response.json();
+    return {
+      reachable: true,
+      geminiConfigured: Boolean(data?.geminiConfigured),
+    };
+  } catch {
+    return { reachable: false, geminiConfigured: false };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+export async function geminiAutoCorrectText(
+  text,
+  { mode = "fix-ocr", sourceStyle = "auto", timeoutMs = DEFAULT_TIMEOUT_MS } = {}
+) {
   const cleanText = text.trim();
 
   if (!cleanText) {
     return {
       correctedText: "",
-      model: "gemini-2.5-flash",
+      model: "gemini-3.5-flash-lite",
       engine: "local-empty-input",
     };
   }
@@ -26,12 +54,14 @@ export async function geminiAutoCorrectText(text, { timeoutMs = DEFAULT_TIMEOUT_
       },
       body: JSON.stringify({
         text: cleanText,
+        mode,
+        sourceStyle,
       }),
       signal: controller.signal,
     });
 
     if (!response.ok) {
-      let message = `Gemini backend returned HTTP ${response.status}`;
+      let message = `AI correction backend returned HTTP ${response.status}`;
 
       try {
         const data = await response.json();
@@ -47,12 +77,60 @@ export async function geminiAutoCorrectText(text, { timeoutMs = DEFAULT_TIMEOUT_
 
     return {
       correctedText: data.correctedText || cleanText,
-      model: data.model || "gemini-2.5-flash",
+      model: data.model || "gemini-3.5-flash-lite",
       engine: data.engine || "gemini",
     };
   } catch (error) {
     if (error?.name === "AbortError") {
-      throw new Error("Gemini correction timed out. Local OCR text is still available.");
+      throw new Error("AI correction timed out. Local text cleanup was kept.");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+export async function extractImageLayoutViaBackend(
+  imageBase64,
+  mimeType,
+  { writingStyle = "auto", timeoutMs = DEFAULT_TIMEOUT_MS } = {}
+) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(GEMINI_VISION_ENDPOINT, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        imageBase64,
+        mimeType,
+        writingStyle,
+      }),
+      signal: controller.signal,
+    });
+
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+
+    if (!response.ok) {
+      const error = new Error(
+        data?.message || data?.error || `Vision OCR backend returned HTTP ${response.status}`
+      );
+      error.status = response.status;
+      throw error;
+    }
+
+    return data;
+  } catch (error) {
+    if (error?.name === "AbortError") {
+      throw new Error("Vision OCR request timed out.");
     }
     throw error;
   } finally {

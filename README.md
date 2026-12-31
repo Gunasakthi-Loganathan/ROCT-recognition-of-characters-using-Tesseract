@@ -1,19 +1,17 @@
-# ROCT — Recognition of Characters using Tesseract
+# ROCT Studio — Recognition of Characters using Tesseract
 
-ROCT is a React + Vite OCR demonstration app. It keeps browser-based Tesseract.js as the default OCR engine, optionally improves recognized text with a local Express/Gemini correction backend, and includes a reproducible Python MLOps toolkit for dataset validation, preprocessing, deterministic splits, baseline training dry runs, prediction, and evaluation.
+ROCT Studio is a bright, layout-preserving React + Vite document workspace for **Image to Text** and **Text to Text** workflows across both handwritten notes and digital fonts. It runs OCR directly in the browser with no model-selection menus, preserves original document alignment and coordinates in an inline-editable canvas, optionally enhances handwritten/noisy recognition and text formatting with Gemini on the Express backend, and exports to **TXT** and vector **PDF**. It also keeps the reproducible Python MLOps toolkit (`ml_pipeline/`) for dataset validation, preprocessing, deterministic splits, baseline training dry runs, prediction, and evaluation.
 
 The repository does **not** include a real handwritten OCR benchmark dataset or a production-trained CNN/CRNN checkpoint. A tiny synthetic isolated-character fixture is included only for smoke tests. Accuracy claims in this repository are therefore limited to the generated reports under `reports/`.
 
 ## Features
 
-- Browser OCR with Tesseract.js, image upload, drag-and-drop, preview, crop, preprocessing, confidence display, low-confidence word reporting, copy/download, and reset.
-- Optional Express backend for Gemini OCR text correction with retries, timeout, explicit missing-key handling, and safe error responses.
-- Python dataset audit for class distribution, duplicates, missing labels, invalid/corrupted files, dimensions, and split leakage.
-- Deterministic train/validation/test manifest generation with a fixed random seed and duplicate grouping.
-- Shared dependency-free preprocessing for sample PGM/PPM data: inversion detection, contrast stretch, median denoise, Otsu threshold, and deterministic resize.
-- CPU-only template classifier for isolated-character dry runs and smoke tests. Tesseract remains the default engine unless a real held-out dataset proves a better model.
-- Evaluation utilities for CER, WER, accuracy, macro/weighted F1, confusion matrix, and confused-character pairs.
-- Unit, integration, smoke, dependency, and secret-scan scripts plus GitHub Actions CI.
+- **Image to Text (Handwritten & Digital Fonts):** Upload, drag-and-drop, paste (`Ctrl+V`), or crop images; inspect extracted text positioned on an editable page sheet preserving original layout, columns, and alignments (`left`, `center`, `right`).
+- **Text to Text Workspace:** Clean and restructure raw transcriptions or printed text (`Fix OCR & Typos`, `Clean & Structure`, `Polish to Formal`, `Keep Alignment`) with live font/alignment editing and safe local fallback when offline.
+- **TXT & Positioned Vector PDF Export:** Export aligned plain text (`.txt`) or selectable vector `.pdf` matching block positions and alignments.
+- **Zero Model Picker:** Automatically selects contrast normalization and recognition passes without exposing engine/model choices to the user.
+- **Express AI Backend:** `/api/correct` and `/api/image-to-text` backed by `@google/genai` (`gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3.8-flash`) with model-fallback retries, explicit missing-key `503` handling, and Vite `/api` dev proxy.
+- **Python MLOps Toolkit:** Dataset auditing, deterministic splits, shared Netpbm preprocessing, template baseline dry run, and CER/WER evaluation utilities.
 
 ## Architecture
 
@@ -34,22 +32,22 @@ The repository does **not** include a real handwritten OCR benchmark dataset or 
 │   └── validation.py               # Manifest validation and leakage checks
 ├── reports/                        # Audit, baseline, and comparison reports
 ├── scripts/                        # Secret scan and report generation scripts
-├── server/server.js                # Express Gemini correction backend
-├── src/                            # React OCR application
+├── server/server.js                # Express Gemini correction & vision backend
+├── src/                            # React ROCT Studio application
 └── tests/                          # Python tests
 ```
 
 ## Prerequisites
 
-- Node.js 24.x was used for verification in this environment.
-- npm 11.x was used for verification in this environment.
-- Python 3.14 was used for verification in this environment; CI uses Python 3.12.
-- Optional: a Gemini API key for backend text correction.
-- Optional: local system Tesseract for external benchmarking. The web app uses browser Tesseract.js from CDN at runtime.
+- Node.js 24.x was used for verification in this environment (verified with Node 22.x as well).
+- npm 11.x/12.x.
+- Python 3.12+.
+- Optional: a Gemini API key (`GEMINI_API_KEY`) for AI vision layout extraction and AI text cleanup.
+- Optional: local system Tesseract for external benchmarking. The web app bundles `tesseract.js` for browser OCR.
 
 ## Environment variables
 
-Create a local `.env` from the placeholder file if you want Gemini correction:
+Create a local `.env` from the placeholder file if you want Gemini AI enhancement:
 
 ```bash
 cp .env.example .env
@@ -60,10 +58,10 @@ Then edit `.env` locally. Never commit real secrets.
 Supported variables:
 
 - `PORT` — backend port; default `8000`.
-- `CLIENT_ORIGIN` — additional allowed frontend origin; default local Vite origins are already allowed.
-- `GEMINI_API_KEY` — required only for Gemini correction.
-- `MAX_CORRECTION_TEXT_LENGTH` — backend text limit; default `8000`.
-- `GEMINI_TIMEOUT_MS` — provider request timeout; default `15000`.
+- `CLIENT_ORIGIN` — comma-separated allowed frontend origins; default local Vite origins are already allowed.
+- `GEMINI_API_KEY` — required only for Gemini Vision and AI text polishing.
+- `MAX_CORRECTION_TEXT_LENGTH` — backend text limit; default `12000`.
+- `GEMINI_TIMEOUT_MS` — provider request timeout; default `20000`.
 
 ## Install
 
@@ -88,13 +86,14 @@ npm run server
 npm run client
 ```
 
-Open the Vite URL, usually `http://localhost:5173`.
+Open the Vite URL, usually `http://localhost:5173`. Vite automatically proxies `/api/*` requests to `http://localhost:8000`.
 
 ## Backend API
 
-- `GET /` returns health and whether Gemini is configured.
-- `POST /api/correct` accepts `{ "text": "..." }` and returns `{ correctedText, model, engine }` when `GEMINI_API_KEY` is configured.
-- Missing Gemini configuration returns an explicit `503` for correction requests; browser-only OCR still works.
+- `GET /` and `GET /api/health` return health and whether Gemini is configured.
+- `POST /api/correct` accepts `{ "text": "...", "mode": "fix-ocr|clean|formal|preserve-layout", "sourceStyle": "auto|handwritten|digital" }` and returns `{ correctedText, model, engine }`.
+- `POST /api/image-to-text` accepts `{ "imageBase64": "...", "mimeType": "...", "writingStyle": "auto|handwritten|digital" }` and returns `{ blocks, text, writingStyleDetected, engine, model }`.
+- Missing Gemini configuration returns an explicit `503`; browser OCR and local text cleanup continue working automatically.
 
 ## Dataset format
 

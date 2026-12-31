@@ -10,20 +10,36 @@ function loadEnv() {
 loadEnv();
 
 export const PORT = process.env.PORT || 8000;
-export const MAX_TEXT_LENGTH = Number(process.env.MAX_CORRECTION_TEXT_LENGTH || 8000);
-export const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS || 15000);
+export const MAX_TEXT_LENGTH = Number(process.env.MAX_CORRECTION_TEXT_LENGTH || 12000);
+export const MAX_IMAGE_BYTES = Number(process.env.MAX_IMAGE_BYTES || 10 * 1024 * 1024);
+export const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS || 20000);
+
+const extraOrigins = String(process.env.CLIENT_ORIGIN || "")
+  .split(",")
+  .map((item) => item.trim())
+  .filter(Boolean);
 
 const allowedOrigins = [
   "http://localhost:5173",
   "http://127.0.0.1:5173",
-  process.env.CLIENT_ORIGIN,
-].filter(Boolean);
+  "http://localhost:4173",
+  "http://127.0.0.1:4173",
+  ...extraOrigins,
+];
 
 export const GEMINI_MODELS = [
-  "gemini-2.5-flash-lite",
-  "gemini-2.0-flash",
-  "gemini-2.5-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-3.8-flash",
 ];
+
+const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/bmp",
+]);
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -39,7 +55,7 @@ function withTimeout(promise, ms) {
 
 function isRetryableGeminiError(error) {
   const message = String(error?.message || "").toLowerCase();
-  const status = error?.status;
+  const status = Number(error?.status || 0);
   return (
     status === 429 ||
     status === 500 ||
@@ -54,6 +70,18 @@ function isRetryableGeminiError(error) {
   );
 }
 
+function isFatalAuthError(error) {
+  const message = String(error?.message || "").toLowerCase();
+  const status = Number(error?.status || 0);
+  return (
+    status === 401 ||
+    message.includes("api key not valid") ||
+    message.includes("api_key_invalid") ||
+    message.includes("permission_denied") ||
+    message.includes("api_key_http_referrer_blocked")
+  );
+}
+
 function getGeminiClient() {
   if (!process.env.GEMINI_API_KEY) {
     return null;
@@ -61,56 +89,181 @@ function getGeminiClient() {
   return new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 }
 
-async function generateWithRetry(prompt, ai = getGeminiClient()) {
+async function generateWithRetry(contents, ai = getGeminiClient(), options = {}) {
   if (!ai) {
-    const error = new Error("Gemini correction is not configured. Set GEMINI_API_KEY on the backend.");
+    const error = new Error(
+      "Gemini is not configured. Set GEMINI_API_KEY on the backend to enable AI assistance."
+    );
     error.status = 503;
     throw error;
   }
 
   let lastError = null;
+  const config = options.responseMimeType
+    ? { responseMimeType: options.responseMimeType }
+    : undefined;
+
   for (const model of GEMINI_MODELS) {
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         const response = await withTimeout(
-          ai.models.generateContent({ model, contents: prompt }),
+          ai.models.generateContent({ model, contents, ...(config ? { config } : {}) }),
           GEMINI_TIMEOUT_MS
         );
-        const correctedText = response.text?.trim();
-        if (correctedText) {
-          return { correctedText, model };
+        const text = response.text?.trim();
+        if (text) {
+          return { correctedText: text, text, model };
         }
         throw new Error("Gemini returned empty text");
       } catch (error) {
         lastError = error;
-        console.error(`Gemini correction failed for ${model} attempt ${attempt}: ${error?.message || "unknown error"}`);
-        if (!isRetryableGeminiError(error)) {
+        console.error(
+          `Gemini request failed for ${model} attempt ${attempt}: ${error?.message || "unknown error"}`
+        );
+        if (isFatalAuthError(error)) {
           throw error;
         }
-        await sleep(1000 * attempt);
+        if (!isRetryableGeminiError(error)) {
+          // Model-level 404/400/unsupported errors should advance to the next fallback model.
+          break;
+        }
+        if (attempt < 2) {
+          await sleep(750 * attempt);
+        }
       }
     }
   }
   throw lastError || new Error("All Gemini models failed");
 }
 
-function buildCorrectionPrompt(text) {
-  return `You are an OCR auto-correction assistant.
+function buildCorrectionPrompt(text, { mode = "fix-ocr", sourceStyle = "auto" } = {}) {
+  const styleHint =
+    sourceStyle === "handwritten"
+      ? "The text was transcribed from handwritten notes (watch for joined letters, dropped endings, and cursive ambiguity)."
+      : sourceStyle === "digital"
+      ? "The text was extracted from printed or digital fonts (watch for 0/O, 1/l/I, rn/m, and broken hyphenation)."
+      : "The text may come from either handwritten notes or digital/printed fonts.";
 
-Task:
-Correct OCR mistakes in the given text.
+  const modeRules = {
+    "fix-ocr": [
+      "- Fix spelling mistakes and OCR character confusions (such as 0/O, 1/l/I, rn/m) using surrounding context.",
+      "- Fix broken spacing and punctuation while preserving existing line breaks and paragraph layout.",
+      "- Never alter real numbers, codes, dates, or proper nouns unless unmistakably corrupted.",
+    ],
+    clean: [
+      "- Clean OCR artifacts, fix spelling/grammar, and organize fragments into clear, readable paragraphs, headings, or bullet lists.",
+      "- Keep all facts and original meaning intact without inventing information.",
+    ],
+    formal: [
+      "- Rewrite the text into crisp, grammatically polished, professional document prose.",
+      "- Fix spelling, punctuation, and incomplete phrasing while preserving every factual detail.",
+    ],
+    "preserve-layout": [
+      "- Strictly preserve indentation, column alignment spacing, and line breaks.",
+      "- Only fix misspelled words and obvious OCR character confusions in place without reflowing lines.",
+    ],
+  };
+
+  const selectedRules = modeRules[mode] || modeRules["fix-ocr"];
+
+  return `You are a precision document text editor.
+
+Context:
+${styleHint}
 
 Rules:
-- Correct spelling mistakes.
-- Correct OCR character mistakes such as 0/o, 1/l/I, rn/m.
-- Improve spacing and punctuation.
-- Preserve the original meaning.
-- Do not add new information.
-- Do not explain anything.
-- Return only the corrected text.
+${selectedRules.join("\n")}
+- Preserve the original meaning and do not add commentary.
+- Return ONLY the resulting text with no markdown fences or explanations.
 
-OCR text:
+Input text:
 ${text}`;
+}
+
+function buildVisionLayoutPrompt(writingStyle = "auto") {
+  const hint =
+    writingStyle === "handwritten"
+      ? "Focus carefully on cursive or block handwriting strokes."
+      : writingStyle === "digital"
+      ? "Focus on exact printed/digital text, columns, and table cell alignment."
+      : "Accurately read both handwritten and digital/printed text across the full document.";
+
+  return `Extract every visible text line or logical text region from this document image while preserving exact spatial position and alignment.
+${hint}
+
+Return strict JSON matching this schema:
+{
+  "writingStyleDetected": "handwritten" | "digital" | "mixed",
+  "blocks": [
+    {
+      "text": "exact recognized text for this line or column cell",
+      "x": 0.0,
+      "y": 0.0,
+      "w": 0.4,
+      "h": 0.04,
+      "align": "left" | "center" | "right",
+      "fontStyle": "handwritten" | "sans" | "serif" | "mono"
+    }
+  ]
+}
+
+Rules:
+- Coordinates x, y, w, h MUST be normalized numbers between 0 and 1 relative to total image width and height.
+- Separate multi-column cells or wide horizontal gaps into separate blocks on the same y level so column alignment matches the uploaded image.
+- Keep exact reading order top-to-bottom, left-to-right.
+- Return ONLY valid JSON.`;
+}
+
+function clamp01(value, fallback = 0) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.min(1, num));
+}
+
+export function sanitizeLayoutBlocks(rawBlocks) {
+  if (!Array.isArray(rawBlocks)) return [];
+  return rawBlocks
+    .map((item, idx) => {
+      const text = String(item?.text || "").trim();
+      if (!text) return null;
+      const x = clamp01(item?.x, 0.05);
+      const y = clamp01(item?.y, Math.min(0.95, idx * 0.05));
+      const w = Math.max(0.04, Math.min(1 - x, clamp01(item?.w, 0.4)));
+      const h = Math.max(0.02, Math.min(1 - y, clamp01(item?.h, 0.04)));
+      const align = ["left", "center", "right"].includes(item?.align) ? item.align : "left";
+      const fontStyle = ["handwritten", "sans", "serif", "mono"].includes(item?.fontStyle)
+        ? item.fontStyle
+        : "sans";
+      const fontSizePt = Math.max(8, Math.min(36, Math.round(h * 792 * 0.72)));
+      return {
+        id: `block-${idx + 1}`,
+        text,
+        x,
+        y,
+        w,
+        h,
+        align,
+        fontStyle,
+        fontSizePt,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => (Math.abs(a.y - b.y) > 0.015 ? a.y - b.y : a.x - b.x));
+}
+
+export function parseVisionJsonResponse(rawText) {
+  const cleaned = String(rawText || "")
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "");
+  const parsed = JSON.parse(cleaned);
+  const blocks = sanitizeLayoutBlocks(parsed?.blocks);
+  const writingStyleDetected = ["handwritten", "digital", "mixed"].includes(
+    parsed?.writingStyleDetected
+  )
+    ? parsed.writingStyleDetected
+    : "mixed";
+  return { blocks, writingStyleDetected };
 }
 
 export function createApp() {
@@ -127,35 +280,104 @@ export function createApp() {
     })
   );
 
-  app.use(express.json({ limit: "2mb" }));
+  app.use(express.json({ limit: "15mb" }));
 
-  app.get("/", (req, res) => {
+  const sendHealth = (req, res) => {
     res.json({
       status: "ok",
-      message: "Gemini OCR correction backend is running",
+      message: "ROCT document & text backend is running",
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      capabilities: ["image-to-text", "text-to-text"],
     });
-  });
+  };
+
+  app.get("/", sendHealth);
+  app.get("/api/health", sendHealth);
 
   app.post("/api/correct", async (req, res) => {
     try {
       const text = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+      const mode = typeof req.body?.mode === "string" ? req.body.mode : "fix-ocr";
+      const sourceStyle =
+        typeof req.body?.sourceStyle === "string" ? req.body.sourceStyle : "auto";
+
       if (!text) {
         return res.status(400).json({ error: "No text provided" });
       }
       if (text.length > MAX_TEXT_LENGTH) {
-        return res.status(413).json({ error: `Text is too large. Maximum length is ${MAX_TEXT_LENGTH} characters.` });
+        return res.status(413).json({
+          error: `Text is too large. Maximum length is ${MAX_TEXT_LENGTH} characters.`,
+        });
       }
 
-      const result = await generateWithRetry(buildCorrectionPrompt(text));
-      return res.json({ correctedText: result.correctedText, model: result.model, engine: "gemini" });
+      const result = await generateWithRetry(
+        buildCorrectionPrompt(text, { mode, sourceStyle })
+      );
+      return res.json({
+        correctedText: result.correctedText,
+        model: result.model,
+        engine: "gemini",
+      });
     } catch (error) {
       const status = Number(error?.status || 500);
       const safeStatus = status >= 400 && status < 600 ? status : 500;
-      console.error(`Final Gemini correction error: ${error?.message || "unknown error"}`);
+      console.error(`Text correction error: ${error?.message || "unknown error"}`);
       return res.status(safeStatus).json({
         error: "Gemini correction failed",
-        message: error?.message || "Gemini is busy or unavailable. Please try again later.",
+        message: error?.message || "AI service is unavailable. Please try again later.",
+      });
+    }
+  });
+
+  app.post("/api/image-to-text", async (req, res) => {
+    try {
+      const rawBase64 = typeof req.body?.imageBase64 === "string" ? req.body.imageBase64.trim() : "";
+      const mimeType = typeof req.body?.mimeType === "string" ? req.body.mimeType.trim().toLowerCase() : "";
+      const writingStyle =
+        typeof req.body?.writingStyle === "string" ? req.body.writingStyle : "auto";
+
+      if (!rawBase64) {
+        return res.status(400).json({ error: "No image data provided" });
+      }
+      if (!ALLOWED_IMAGE_MIME_TYPES.has(mimeType)) {
+        return res.status(415).json({ error: "Unsupported image MIME type" });
+      }
+
+      const base64Data = rawBase64.includes(",") ? rawBase64.split(",", 2)[1] : rawBase64;
+      const approxBytes = Math.ceil((base64Data.length * 3) / 4);
+      if (approxBytes > MAX_IMAGE_BYTES) {
+        return res.status(413).json({ error: "Uploaded image exceeds size limit" });
+      }
+
+      const prompt = buildVisionLayoutPrompt(writingStyle);
+      const result = await generateWithRetry(
+        [
+          { inlineData: { mimeType: mimeType === "image/jpg" ? "image/jpeg" : mimeType, data: base64Data } },
+          { text: prompt },
+        ],
+        undefined,
+        { responseMimeType: "application/json" }
+      );
+
+      const { blocks, writingStyleDetected } = parseVisionJsonResponse(result.text);
+      if (!blocks.length) {
+        return res.status(422).json({ error: "No readable text regions detected in image" });
+      }
+
+      return res.json({
+        blocks,
+        text: blocks.map((b) => b.text).join("\n"),
+        writingStyleDetected,
+        engine: "vision-ai",
+        model: result.model,
+      });
+    } catch (error) {
+      const status = Number(error?.status || 500);
+      const safeStatus = status >= 400 && status < 600 ? status : 500;
+      console.error(`Image-to-text error: ${error?.message || "unknown error"}`);
+      return res.status(safeStatus).json({
+        error: "Image recognition failed",
+        message: error?.message || "Vision recognition is unavailable.",
       });
     }
   });
@@ -173,9 +395,11 @@ export function startServer(port = PORT) {
   const app = createApp();
   return app.listen(port, () => {
     if (!process.env.GEMINI_API_KEY) {
-      console.warn("Warning: GEMINI_API_KEY is missing. Local browser OCR still works, but Gemini correction is disabled.");
+      console.warn(
+        "Warning: GEMINI_API_KEY is missing. Browser OCR and local cleanup still work, while AI Vision and AI polish are disabled."
+      );
     }
-    console.log(`Gemini backend running at http://localhost:${port}`);
+    console.log(`ROCT backend running at http://localhost:${port}`);
   });
 }
 
@@ -183,4 +407,10 @@ if (process.argv[1] && import.meta.url === new URL(process.argv[1], "file:").hre
   startServer();
 }
 
-export { buildCorrectionPrompt, generateWithRetry, isRetryableGeminiError };
+export {
+  buildCorrectionPrompt,
+  buildVisionLayoutPrompt,
+  generateWithRetry,
+  isFatalAuthError,
+  isRetryableGeminiError,
+};
