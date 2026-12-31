@@ -110,8 +110,8 @@ export default function CropOverlay({ imageUrl, onCancel, onApply }) {
                   top: rect.y,
                   width: rect.w,
                   height: rect.h,
-                  border: "2px solid #1d4ed8",
-                  boxShadow: "0 0 0 9999px rgba(15, 23, 42, 0.45)",
+                  border: "2px solid #FF6800",
+                  boxShadow: "0 0 0 9999px rgba(41, 43, 40, 0.52)",
                   pointerEvents: "none",
                 }}
               />

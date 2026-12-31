@@ -146,6 +146,7 @@ export default function TextToTextWorkspace({
       <div className="panel-card">
         <div className="panel-header">
           <div className="panel-title-group">
+            <span className="panel-step-badge" aria-hidden="true">01</span>
             <h2 className="panel-title">Raw or Noisy Input Text</h2>
           </div>
 
@@ -287,6 +288,7 @@ export default function TextToTextWorkspace({
       <div className="panel-card">
         <div className="panel-header">
           <div className="panel-title-group">
+            <span className="panel-step-badge" aria-hidden="true">02</span>
             <h2 className="panel-title">Editable Formatted Output</h2>
             {resultBadge && (
               <span

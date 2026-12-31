@@ -21,9 +21,9 @@ import {
   Square,
   Trash2,
   Triangle,
-  Upload,
 } from "lucide-react";
 import CropOverlay from "./CropOverlay.jsx";
+import ScannerLogo from "./ScannerLogo.jsx";
 import { geminiAutoCorrectText } from "../geminiCorrector.js";
 import { autoCorrectText } from "../ocrTextUtils.js";
 import {
@@ -614,7 +614,7 @@ export default function ImageToTextWorkspace({
       <div className="panel-card">
         <div className="panel-header">
           <div className="panel-title-group">
-            <FileText size={17} />
+            <span className="panel-step-badge" aria-hidden="true">01</span>
             <h2 className="panel-title">Source Document</h2>
           </div>
           {file && (
@@ -659,13 +659,13 @@ export default function ImageToTextWorkspace({
                   style={{ display: "none" }}
                 />
                 <span className="dropzone-icon" aria-hidden="true">
-                  <Upload size={24} />
+                  <ScannerLogo size={26} bracketColor="#F3EEE5" beamColor="#FF6800" />
                 </span>
                 <span className="dropzone-title">
                   Drop document image, browse, or paste (Ctrl+V)
                 </span>
                 <span className="dropzone-hint">
-                  Supports handwritten notes &amp; digital fonts (PNG, JPG, WEBP, BMP · max 10 MB)
+                  Supports handwritten notes, printed docs &amp; diagrams (PNG, JPG, WEBP, BMP · max 10 MB)
                 </span>
               </label>
 
@@ -745,6 +745,7 @@ export default function ImageToTextWorkspace({
 
                 {isProcessing && (
                   <div className="processing-veil">
+                    <div className="scan-laser" aria-hidden="true" />
                     <Loader2 size={28} className="spin-icon" color="var(--accent-primary)" />
                     <div style={{ fontWeight: 600, fontSize: "0.9rem" }}>
                       {statusMessage || "Extracting text…"} {progress > 0 ? `${progress}%` : ""}
@@ -848,6 +849,7 @@ export default function ImageToTextWorkspace({
       <div className="panel-card">
         <div className="panel-header">
           <div className="panel-title-group">
+            <span className="panel-step-badge" aria-hidden="true">02</span>
             <h2 className="panel-title">Editable Document Output</h2>
             {averageConfidence !== null && (
               <span
@@ -1084,7 +1086,7 @@ export default function ImageToTextWorkspace({
                         fill:
                           selectedShape.fill && selectedShape.fill !== "none"
                             ? "none"
-                            : "#eff6ff",
+                            : "#E8EDE9",
                       })
                     }
                     title="Toggle soft fill tint"
@@ -1187,7 +1189,7 @@ export default function ImageToTextWorkspace({
                           markerHeight="6.5"
                           orient="auto-start-reverse"
                         >
-                          <path d="M 0 1.2 L 10 5 L 0 8.8 z" fill="#0f172a" />
+                          <path d="M 0 1.2 L 10 5 L 0 8.8 z" fill="#292B28" />
                         </marker>
                         <marker
                           id="roct-arrow-selected"
@@ -1198,13 +1200,13 @@ export default function ImageToTextWorkspace({
                           markerHeight="6.5"
                           orient="auto-start-reverse"
                         >
-                          <path d="M 0 1.2 L 10 5 L 0 8.8 z" fill="#1d4ed8" />
+                          <path d="M 0 1.2 L 10 5 L 0 8.8 z" fill="#FF6800" />
                         </marker>
                       </defs>
 
                       {shapes.map((shape) => {
                         const isSelected = shape.id === selectedShapeId;
-                        const stroke = isSelected ? "#1d4ed8" : shape.color || "#0f172a";
+                        const stroke = isSelected ? "#FF6800" : shape.color || "#292B28";
                         const strokeWidth = Math.max(1.5, Number(shape.strokeWidth) || 2) * 1.4;
                         const dash = shape.dashed ? "8 5" : undefined;
                         const fill =
@@ -1396,9 +1398,9 @@ export default function ImageToTextWorkspace({
                                 y={Math.max(0, bounds.y * svgH - 6)}
                                 width={Math.min(svgW, bounds.w * svgW + 12)}
                                 height={Math.min(svgH, bounds.h * svgH + 12)}
-                                fill="rgba(37, 99, 235, 0.05)"
-                                stroke="#2563eb"
-                                strokeWidth={1.5}
+                                fill="rgba(255, 104, 0, 0.06)"
+                                stroke="#FF6800"
+                                strokeWidth={1.6}
                                 strokeDasharray="5 4"
                                 pointerEvents="none"
                               />
@@ -1412,7 +1414,7 @@ export default function ImageToTextWorkspace({
 
               {blocks.length === 0 && shapes.length === 0 ? (
                 <div className="paper-empty-state">
-                  <FileText size={32} strokeWidth={1.6} />
+                  <ScannerLogo size={36} bracketColor="#35483C" beamColor="#FF6800" />
                   <p style={{ marginTop: "0.75rem", fontWeight: 600, color: "var(--ink-secondary)" }}>
                     Your editable layout appears here
                   </p>

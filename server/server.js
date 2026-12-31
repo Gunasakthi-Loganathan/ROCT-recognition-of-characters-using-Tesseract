@@ -328,7 +328,7 @@ export function sanitizeDiagramShapes(rawShapes) {
       const strokeWidth = Math.max(1, Math.min(6, Number(item.strokeWidth) || 2));
       const color = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(String(item.color || ""))
         ? String(item.color)
-        : "#0f172a";
+        : "#292B28";
       const fill = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(String(item.fill || ""))
         ? String(item.fill)
         : "none";

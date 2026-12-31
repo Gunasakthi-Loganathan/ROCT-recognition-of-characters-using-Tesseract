@@ -60,9 +60,9 @@ function hexToRgbTuple(hex, fallback = [15, 23, 42]) {
 }
 
 function drawShapeInPdf(doc, shape, pageWidth, pageHeight) {
-  const [sr, sg, sb] = hexToRgbTuple(shape.color, [15, 23, 42]);
+  const [sr, sg, sb] = hexToRgbTuple(shape.color, [41, 43, 40]);
   const hasFill = Boolean(shape.fill && shape.fill !== "none");
-  const [fr, fg, fb] = hasFill ? hexToRgbTuple(shape.fill, [239, 246, 255]) : [255, 255, 255];
+  const [fr, fg, fb] = hasFill ? hexToRgbTuple(shape.fill, [232, 237, 233]) : [255, 255, 255];
 
   doc.setDrawColor(sr, sg, sb);
   doc.setFillColor(fr, fg, fb);

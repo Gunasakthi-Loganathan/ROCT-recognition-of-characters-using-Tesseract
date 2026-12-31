@@ -125,13 +125,21 @@ export default function App() {
         <div className="studio-intro">
           <div>
             <h1 className="studio-h1">
-              {activeTab === "image-to-text"
-                ? "Convert Images & Handwriting with Original Layout"
-                : "Clean, Format & Refine Handwritten or Digital Text"}
+              {activeTab === "image-to-text" ? (
+                <>
+                  Convert Images &amp; Handwriting with{" "}
+                  <span className="studio-h1-accent">Original Layout</span>
+                </>
+              ) : (
+                <>
+                  Clean, Format &amp; Refine{" "}
+                  <span className="studio-h1-accent">Handwritten or Digital</span> Text
+                </>
+              )}
             </h1>
             <p className="studio-subtitle">
               {activeTab === "image-to-text"
-                ? "Upload printed documents or handwritten notes. Edit text right in its original position and alignment, then export to TXT or PDF."
+                ? "Upload printed documents, handwritten notes, or sketches. Edit text and vector shapes right in position, then export to TXT or PDF."
                 : "Fix transcription typos, restructure handwritten notes, preserve spacing, and export polished documents to TXT or PDF."}
             </p>
           </div>

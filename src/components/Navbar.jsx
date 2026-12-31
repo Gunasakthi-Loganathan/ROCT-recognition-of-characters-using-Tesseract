@@ -1,5 +1,6 @@
 import React from "react";
-import { Download, FileText, Image as ImageIcon, Type } from "lucide-react";
+import { Download, Image as ImageIcon, Type } from "lucide-react";
+import ScannerLogo from "./ScannerLogo.jsx";
 
 export default function Navbar({
   activeTab,
@@ -13,14 +14,14 @@ export default function Navbar({
       <div className="studio-header-inner">
         <a href="#top" className="brand-mark">
           <span className="brand-badge" aria-hidden="true">
-            <FileText size={18} strokeWidth={2.2} />
+            <ScannerLogo size={20} bracketColor="#F3EEE5" beamColor="#FF6800" className="scanner-logo-svg" />
           </span>
           <span>
             <span className="brand-title" style={{ display: "block" }}>
               ROCT Studio
             </span>
             <span className="brand-sub" style={{ display: "block" }}>
-              Document &amp; Handwriting Workspace
+              Optical Scan &amp; Layout Studio
             </span>
           </span>
         </a>

@@ -17,7 +17,7 @@ export function clamp01(value, fallback = 0) {
   return Math.max(0, Math.min(1, scaled));
 }
 
-function normalizeColor(value, fallback = "#0f172a") {
+function normalizeColor(value, fallback = "#292B28") {
   if (typeof value !== "string") return fallback;
   const trimmed = value.trim();
   if (trimmed === "none" || trimmed === "transparent") return "none";
@@ -55,7 +55,7 @@ export function sanitizeDiagramShapes(rawShapes, { pageAspect = 1 } = {}) {
           ? item.id.trim()
           : `shape-${index + 1}`;
       const strokeWidth = Math.max(1, Math.min(6, Number(item.strokeWidth) || 2));
-      const color = normalizeColor(item.color, "#0f172a");
+      const color = normalizeColor(item.color, "#292B28");
       const fill = normalizeColor(item.fill, "none");
       const dashed = Boolean(item.dashed);
 
@@ -281,7 +281,7 @@ export function createDefaultShape(type = "rect", index = 1) {
   const id = `shape-${Date.now()}-${index}`;
   switch (type) {
     case "circle":
-      return { id, type: "circle", cx: 0.25 + offset, cy: 0.25 + offset, r: 0.08, strokeWidth: 2, color: "#0f172a", fill: "none", dashed: false };
+      return { id, type: "circle", cx: 0.25 + offset, cy: 0.25 + offset, r: 0.08, strokeWidth: 2, color: "#292B28", fill: "none", dashed: false };
     case "triangle":
       return {
         id,
@@ -292,16 +292,16 @@ export function createDefaultShape(type = "rect", index = 1) {
           [0.34 + offset, 0.32 + offset],
         ],
         strokeWidth: 2,
-        color: "#0f172a",
+        color: "#292B28",
         fill: "none",
         dashed: false,
       };
     case "line":
-      return { id, type: "line", x1: 0.14 + offset, y1: 0.22 + offset, x2: 0.38 + offset, y2: 0.22 + offset, strokeWidth: 2, color: "#0f172a", dashed: false };
+      return { id, type: "line", x1: 0.14 + offset, y1: 0.22 + offset, x2: 0.38 + offset, y2: 0.22 + offset, strokeWidth: 2, color: "#292B28", dashed: false };
     case "arrow":
-      return { id, type: "arrow", x1: 0.14 + offset, y1: 0.24 + offset, x2: 0.36 + offset, y2: 0.24 + offset, strokeWidth: 2, color: "#0f172a", dashed: false };
+      return { id, type: "arrow", x1: 0.14 + offset, y1: 0.24 + offset, x2: 0.36 + offset, y2: 0.24 + offset, strokeWidth: 2, color: "#292B28", dashed: false };
     default:
-      return { id, type: "rect", x: 0.16 + offset, y: 0.18 + offset, w: 0.22, h: 0.12, strokeWidth: 2, color: "#0f172a", fill: "none", dashed: false };
+      return { id, type: "rect", x: 0.16 + offset, y: 0.18 + offset, w: 0.22, h: 0.12, strokeWidth: 2, color: "#292B28", fill: "none", dashed: false };
   }
 }
 
