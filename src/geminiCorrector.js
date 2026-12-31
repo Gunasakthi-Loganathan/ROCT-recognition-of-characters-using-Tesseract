@@ -1,5 +1,9 @@
+const rawConfiguredBaseUrl = import.meta.env?.VITE_API_BASE_URL
+  ? String(import.meta.env.VITE_API_BASE_URL).trim().replace(/\/+$/, "")
+  : "";
+
 const API_BASE_URL =
-  import.meta.env?.VITE_API_BASE_URL ||
+  rawConfiguredBaseUrl ||
   (typeof window !== "undefined" &&
   window.location?.origin &&
   (window.location.port === "5173" || window.location.port === "4173")
@@ -9,7 +13,7 @@ const API_BASE_URL =
 const GEMINI_CORRECT_ENDPOINT = `${API_BASE_URL}/api/correct`;
 const GEMINI_VISION_ENDPOINT = `${API_BASE_URL}/api/image-to-text`;
 const HEALTH_ENDPOINT = `${API_BASE_URL}/api/health`;
-const DEFAULT_TIMEOUT_MS = 45000;
+const DEFAULT_TIMEOUT_MS = 55000;
 
 export async function checkBackendHealth({ timeoutMs = 1800 } = {}) {
   const controller = new AbortController();

@@ -1,8 +1,5 @@
 import { createWorker, PSM } from "tesseract.js";
-import {
-  checkBackendHealth,
-  extractImageLayoutViaBackend,
-} from "../geminiCorrector.js";
+import { extractImageLayoutViaBackend } from "../geminiCorrector.js";
 import {
   blocksToAlignedText,
   tesseractResultToBlocks,
@@ -44,6 +41,27 @@ function loadImageElement(file) {
     };
     img.src = url;
   });
+}
+
+function encodeVisionImagePayload(image, maxDim = 1600) {
+  const width = image.width || 1000;
+  const height = image.height || 1000;
+  const scale = Math.min(1, maxDim / Math.max(width, height));
+  const targetW = Math.max(1, Math.round(width * scale));
+  const targetH = Math.max(1, Math.round(height * scale));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, targetW, targetH);
+  ctx.drawImage(image, 0, 0, targetW, targetH);
+
+  return {
+    dataUrl: canvas.toDataURL("image/jpeg", 0.9),
+    mimeType: "image/jpeg",
+  };
 }
 
 function computeOtsuThreshold(histogram, totalPixels) {
@@ -130,7 +148,6 @@ export async function preprocessImageCanvas(file, profile = "crisp") {
 
   const range = Math.max(1, maxVal - minVal);
   if (profile === "soft") {
-    // Soft normalization keeps thin cursive handwriting loops intact.
     const contrast = 1.28;
     for (let i = 0; i < data.length; i += 4) {
       let val = ((data[i] - minVal) / range) * 255;
@@ -170,15 +187,6 @@ export async function preprocessImageCanvas(file, profile = "crisp") {
     naturalWidth: image.width,
     naturalHeight: image.height,
   };
-}
-
-function fileToDataUrl(blob) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(new Error("Failed to read image data"));
-    reader.readAsDataURL(blob);
-  });
 }
 
 async function runBrowserOcrPass(processed, writingStyle, psm = PSM.AUTO) {
@@ -226,50 +234,58 @@ export async function extractDocumentFromImage(
   if (!file) throw new Error("Please select an image first.");
 
   onStatus?.("Analyzing document layout…");
-  onProgress?.(8);
+  onProgress?.(10);
 
   const sourceImage = await loadImageElement(file);
   const imageWidth = sourceImage.width || 1000;
   const imageHeight = sourceImage.height || 1400;
   const pageAspect = imageWidth / Math.max(1, imageHeight);
 
-  // Automatic backend enhancement when AI Vision is configured on the server.
+  let visionNotice = "";
+
+  // Call Vision backend directly (avoid 1.8s health-check gate that prematurely skipped sleeping Render hosts).
   try {
-    const health = await checkBackendHealth();
-    if (health.reachable && health.geminiConfigured) {
-      onStatus?.("Recognizing handwritten and printed regions…");
-      onProgress?.(35);
-      const dataUrl = await fileToDataUrl(file);
-      const visionResult = await extractImageLayoutViaBackend(
-        dataUrl,
-        file.type || "image/png",
-        { writingStyle }
-      );
-      if (Array.isArray(visionResult?.blocks) && visionResult.blocks.length > 0) {
-        onProgress?.(100);
-        const blocks = visionResult.blocks;
-        const alignedText = blocksToAlignedText(blocks);
-        return {
-          blocks,
-          alignedText,
-          plainText: blocks.map((b) => b.text).join("\n"),
-          averageConfidence: 96,
-          lowConfidenceWords: [],
-          pageAspect,
-          imageWidth,
-          imageHeight,
-          enhancedPreviewUrl: null,
-          writingStyleDetected: visionResult.writingStyleDetected || writingStyle,
-          sourceSummary: "Enhanced document vision",
-        };
-      }
+    onStatus?.("Recognizing handwritten & printed text…");
+    onProgress?.(25);
+    const { dataUrl, mimeType } = encodeVisionImagePayload(sourceImage);
+    const visionResult = await extractImageLayoutViaBackend(dataUrl, mimeType, {
+      writingStyle,
+    });
+    if (Array.isArray(visionResult?.blocks) && visionResult.blocks.length > 0) {
+      onProgress?.(100);
+      const blocks = visionResult.blocks;
+      const alignedText = blocksToAlignedText(blocks);
+      return {
+        blocks,
+        alignedText,
+        plainText: blocks.map((b) => b.text).join("\n"),
+        averageConfidence: 97,
+        lowConfidenceWords: [],
+        pageAspect,
+        imageWidth,
+        imageHeight,
+        enhancedPreviewUrl: null,
+        writingStyleDetected: visionResult.writingStyleDetected || writingStyle,
+        sourceSummary: "Enhanced document vision",
+        visionNotice: "",
+      };
     }
   } catch (visionError) {
-    console.warn("Falling back to local browser OCR:", visionError?.message);
+    const rawMsg = String(visionError?.message || "");
+    if (visionError?.status === 503 || rawMsg.includes("GEMINI_API_KEY")) {
+      visionNotice =
+        "Cloud AI vision is not configured on backend (.env GEMINI_API_KEY) — using browser scan.";
+    } else if (rawMsg === "Failed to fetch" || visionError?.status === 403) {
+      visionNotice =
+        "Could not reach cloud handwriting AI (check backend URL / CORS or retry once backend wakes up) — showing local browser scan.";
+    } else if (rawMsg) {
+      visionNotice = `Cloud handwriting AI skipped (${rawMsg}) — showing local browser scan.`;
+    }
+    console.warn("Falling back to local browser OCR:", rawMsg);
   }
 
   onStatus?.("Enhancing contrast and normalizing page…");
-  onProgress?.(20);
+  onProgress?.(35);
 
   const initialProfile = writingStyle === "handwritten" ? "soft" : "crisp";
   const primaryProcessed = await preprocessImageCanvas(file, initialProfile);
@@ -277,14 +293,13 @@ export async function extractDocumentFromImage(
 
   onStatus?.("Reading text positions and alignment…");
   activeProgressCallback = (pct) => {
-    onProgress?.(25 + Math.round(pct * 0.65));
+    onProgress?.(40 + Math.round(pct * 0.55));
   };
 
   let bestPass;
   try {
     bestPass = await runBrowserOcrPass(primaryProcessed, writingStyle, PSM.AUTO);
 
-    // Automatic second pass in soft-grayscale mode when Auto encounters low confidence or sparse text.
     if (
       writingStyle === "auto" &&
       (bestPass.avgConfidence < 64 || bestPass.blocks.length === 0)
@@ -302,7 +317,6 @@ export async function extractDocumentFromImage(
       }
     }
 
-    // Fallback sparse-text scan for scattered handwritten notes / labels.
     if (bestPass.blocks.length === 0) {
       const sparsePass = await runBrowserOcrPass(
         primaryProcessed,
@@ -333,5 +347,6 @@ export async function extractDocumentFromImage(
     enhancedPreviewUrl,
     writingStyleDetected: writingStyle,
     sourceSummary: "Browser OCR engine",
+    visionNotice,
   };
 }

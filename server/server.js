@@ -16,7 +16,7 @@ export const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS || 20000);
 
 const extraOrigins = String(process.env.CLIENT_ORIGIN || "")
   .split(",")
-  .map((item) => item.trim())
+  .map((item) => item.trim().replace(/\/+$/, ""))
   .filter(Boolean);
 
 const allowedOrigins = [
@@ -27,10 +27,25 @@ const allowedOrigins = [
   ...extraOrigins,
 ];
 
+const PROJECT_VERCEL_ORIGIN_RE =
+  /^https:\/\/roct-recognition-of-characters[a-z0-9-]*\.vercel\.app$/i;
+
+export function isAllowedOrigin(origin) {
+  if (!origin) return true;
+  const normalized = String(origin).trim().replace(/\/+$/, "");
+  return allowedOrigins.includes(normalized) || PROJECT_VERCEL_ORIGIN_RE.test(normalized);
+}
+
 export const GEMINI_MODELS = [
   "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
   "gemini-3.8-flash",
+];
+
+export const VISION_MODELS = [
+  "gemini-3.8-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
 ];
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
@@ -99,11 +114,12 @@ async function generateWithRetry(contents, ai = getGeminiClient(), options = {})
   }
 
   let lastError = null;
+  const models = Array.isArray(options.models) && options.models.length ? options.models : GEMINI_MODELS;
   const config = options.responseMimeType
     ? { responseMimeType: options.responseMimeType }
     : undefined;
 
-  for (const model of GEMINI_MODELS) {
+  for (const model of models) {
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         const response = await withTimeout(
@@ -183,12 +199,12 @@ ${text}`;
 function buildVisionLayoutPrompt(writingStyle = "auto") {
   const hint =
     writingStyle === "handwritten"
-      ? "Focus carefully on cursive or block handwriting strokes."
+      ? "This image contains handwritten text (including possibly slanted, tilted, or cursive writing on lined/ruled paper). Carefully trace every handwritten word and letter, ignore background ruled lines, and read every full line accurately."
       : writingStyle === "digital"
       ? "Focus on exact printed/digital text, columns, and table cell alignment."
-      : "Accurately read both handwritten and digital/printed text across the full document.";
+      : "Accurately read both cursive/handwritten notes and digital/printed text across the full document, ignoring notebook grid or ruled lines.";
 
-  return `Extract every visible text line or logical text region from this document image while preserving exact spatial position and alignment.
+  return `Extract every visible text line or column cell from this document image while preserving exact spatial position and alignment.
 ${hint}
 
 Return strict JSON matching this schema:
@@ -196,7 +212,7 @@ Return strict JSON matching this schema:
   "writingStyleDetected": "handwritten" | "digital" | "mixed",
   "blocks": [
     {
-      "text": "exact recognized text for this line or column cell",
+      "text": "complete transcribed line or table cell text",
       "x": 0.0,
       "y": 0.0,
       "w": 0.4,
@@ -208,16 +224,17 @@ Return strict JSON matching this schema:
 }
 
 Rules:
-- Coordinates x, y, w, h MUST be normalized numbers between 0 and 1 relative to total image width and height.
-- Separate multi-column cells or wide horizontal gaps into separate blocks on the same y level so column alignment matches the uploaded image.
-- Keep exact reading order top-to-bottom, left-to-right.
+- Coordinates x, y, w, h MUST be normalized decimals between 0.0 and 1.0 relative to total image width and height.
+- Group all words belonging to the same visual line of a sentence into ONE block (do not split individual words unless separated by a wide column/table gap).
+- Even if the paper is photographed slightly angled/tilted, transcribe every line cleanly in top-to-bottom, left-to-right reading order with clean x, y, w, h positions.
 - Return ONLY valid JSON.`;
 }
 
 function clamp01(value, fallback = 0) {
   const num = Number(value);
   if (!Number.isFinite(num)) return fallback;
-  return Math.max(0, Math.min(1, num));
+  const scaled = num > 1 && num <= 1000 ? num / 1000 : num;
+  return Math.max(0, Math.min(1, scaled));
 }
 
 export function sanitizeLayoutBlocks(rawBlocks) {
@@ -228,13 +245,13 @@ export function sanitizeLayoutBlocks(rawBlocks) {
       if (!text) return null;
       const x = clamp01(item?.x, 0.05);
       const y = clamp01(item?.y, Math.min(0.95, idx * 0.05));
-      const w = Math.max(0.04, Math.min(1 - x, clamp01(item?.w, 0.4)));
-      const h = Math.max(0.02, Math.min(1 - y, clamp01(item?.h, 0.04)));
+      const w = Math.max(0.06, Math.min(1 - x, clamp01(item?.w, 0.4)));
+      const h = Math.max(0.025, Math.min(1 - y, clamp01(item?.h, 0.04)));
       const align = ["left", "center", "right"].includes(item?.align) ? item.align : "left";
       const fontStyle = ["handwritten", "sans", "serif", "mono"].includes(item?.fontStyle)
         ? item.fontStyle
         : "sans";
-      const fontSizePt = Math.max(8, Math.min(36, Math.round(h * 792 * 0.72)));
+      const fontSizePt = Math.max(9, Math.min(34, Math.round(h * 792 * 0.65)));
       return {
         id: `block-${idx + 1}`,
         text,
@@ -272,7 +289,7 @@ export function createApp() {
   app.use(
     cors({
       origin(origin, callback) {
-        if (!origin || allowedOrigins.includes(origin)) {
+        if (isAllowedOrigin(origin)) {
           return callback(null, true);
         }
         return callback(new Error("Not allowed by CORS"));
@@ -356,7 +373,7 @@ export function createApp() {
           { text: prompt },
         ],
         undefined,
-        { responseMimeType: "application/json" }
+        { responseMimeType: "application/json", models: VISION_MODELS }
       );
 
       const { blocks, writingStyleDetected } = parseVisionJsonResponse(result.text);

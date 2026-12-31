@@ -237,6 +237,9 @@ export default function ImageToTextWorkspace({
       setPlainText(result.alignedText || result.plainText || "");
       setSelectedBlockId(result.blocks?.[0]?.id || null);
       setAverageConfidence(result.averageConfidence ?? null);
+      if (result.visionNotice) {
+        setCleanupNotice(result.visionNotice);
+      }
 
       if (!result.blocks?.length) {
         setError(

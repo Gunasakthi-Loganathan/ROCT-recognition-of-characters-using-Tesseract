@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   createApp,
   generateWithRetry,
+  isAllowedOrigin,
   parseVisionJsonResponse,
   sanitizeLayoutBlocks,
 } from "./server.js";
@@ -150,3 +151,21 @@ test("parseVisionJsonResponse parses markdown-fenced JSON cleanly", () => {
   assert.equal(parsed.blocks.length, 1);
   assert.equal(parsed.blocks[0].text, "Meeting notes");
 });
+
+test("sanitizeLayoutBlocks normalizes 0..1000 box coordinates cleanly", () => {
+  const [block] = sanitizeLayoutBlocks([
+    { text: "Believe in yourself", x: 150, y: 220, w: 600, h: 45 },
+  ]);
+  assert.equal(block.x, 0.15);
+  assert.equal(block.y, 0.22);
+  assert.equal(block.w, 0.6);
+  assert.equal(block.h, 0.045);
+});
+
+test("isAllowedOrigin permits project vercel domains and blocks arbitrary external origins", () => {
+  assert.equal(isAllowedOrigin("https://roct-recognition-of-characters-usin.vercel.app"), true);
+  assert.equal(isAllowedOrigin("https://roct-recognition-of-characters-usin.vercel.app/"), true);
+  assert.equal(isAllowedOrigin("http://localhost:5173"), true);
+  assert.equal(isAllowedOrigin("https://unrelated-site.example.com"), false);
+});
+
